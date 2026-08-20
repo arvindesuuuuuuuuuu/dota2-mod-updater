@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "d2thoughts-mod-updater"
+version = "1.0.0"
+description = "Update a Dota 2 mod VPK with the current items_game.txt definitions."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6.0"]
+
+[project.gui-scripts]
+d2thoughts-mod-updater = "d2thoughts_updater.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

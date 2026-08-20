@@ -1,0 +1,42 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from d2thoughts_updater.updater import ITEMS_GAME, update_mod_vpk
+from d2thoughts_updater.vpk import VPKArchive, build_vpk
+
+from test_keyvalues import MODDED, OFFICIAL
+
+
+class UpdaterTests(unittest.TestCase):
+    def test_end_to_end_update_creates_backup_and_removes_localization(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            dota = root / "dota 2 beta"
+            original = dota / "game" / "dota" / "pak01_dir.vpk"
+            original.parent.mkdir(parents=True)
+            build_vpk([(ITEMS_GAME, OFFICIAL.encode())], original)
+
+            mod = root / "custom.vpk"
+            build_vpk(
+                [
+                    (ITEMS_GAME, MODDED.encode()),
+                    ("resource/localization/english.txt", b"removed"),
+                    ("materials/custom.vmat_c", b"preserved"),
+                ],
+                mod,
+            )
+            original_mod = mod.read_bytes()
+
+            result = update_mod_vpk(dota, mod)
+
+            self.assertEqual(result.backup_path, mod.with_suffix(".vpk.bak"))
+            self.assertEqual(result.backup_path.read_bytes(), original_mod)
+            updated = VPKArchive(mod)
+            self.assertNotIn("resource/localization/english.txt", updated.file_list)
+            self.assertEqual(updated.read("materials/custom.vmat_c"), b"preserved")
+            self.assertIn(b"custom_name", updated.read(ITEMS_GAME))
+
+
+if __name__ == "__main__":
+    unittest.main()

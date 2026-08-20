@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import shutil
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from .keyvalues import MergeStats, merge_items_game
+from .paths import ORIGINAL_VPK_REL, is_dota_directory
+from .vpk import VPKArchive, build_vpk_from_directory
+
+
+ITEMS_GAME = "scripts/items/items_game.txt"
+LOCALIZATION_DIR = Path("resource") / "localization"
+Log = Callable[[str], None]
+
+
+@dataclass(frozen=True)
+class UpdateResult:
+    output_path: Path
+    backup_path: Path | None
+    files_written: int
+    merge: MergeStats
+
+
+def _log(callback: Log | None, message: str) -> None:
+    if callback:
+        callback(message)
+
+
+def update_mod_vpk(
+    dota_directory: str | Path,
+    mod_vpk: str | Path,
+    *,
+    create_backup: bool = True,
+    log: Log | None = None,
+) -> UpdateResult:
+    """Merge current Dota item definitions into a mod and rebuild it in place."""
+    dota_directory = Path(dota_directory)
+    mod_vpk = Path(mod_vpk)
+    original_vpk = dota_directory / ORIGINAL_VPK_REL
+
+    if not is_dota_directory(dota_directory):
+        raise FileNotFoundError(f"Original VPK not found: {original_vpk}")
+    if not mod_vpk.is_file():
+        raise FileNotFoundError(f"Modded VPK not found: {mod_vpk}")
+    if original_vpk.resolve() == mod_vpk.resolve():
+        raise ValueError("Select a modded VPK, not Dota 2's original pak01_dir.vpk")
+
+    with tempfile.TemporaryDirectory(prefix="d2thoughts_mod_") as temp_name:
+        temp = Path(temp_name)
+        extracted = temp / "mod"
+
+        _log(log, "[1/5] Extracting modded VPK...")
+        mod_archive = VPKArchive(mod_vpk)
+        count = mod_archive.extract_all(extracted)
+        _log(log, f"  Extracted {count} files")
+        mod_items_path = extracted.joinpath(*ITEMS_GAME.split("/"))
+        if not mod_items_path.is_file():
+            raise FileNotFoundError(f"{ITEMS_GAME} was not found in the modded VPK")
+
+        _log(log, "[2/5] Reading modded items_game.txt...")
+        mod_text = mod_items_path.read_text(encoding="utf-8", errors="replace")
+
+        _log(log, "[3/5] Extracting original items_game.txt from Dota 2...")
+        official_archive = VPKArchive(original_vpk)
+        official_text = official_archive.read(ITEMS_GAME).decode("utf-8", errors="replace")
+
+        _log(log, "[4/5] Merging item customizations...")
+        merged_text, stats = merge_items_game(official_text, mod_text)
+        _log(
+            log,
+            f"  Common: {stats.common} | Patched: {stats.patched} | "
+            f"Unchanged: {stats.unchanged} | Added: {stats.added}",
+        )
+        mod_items_path.write_text(merged_text, encoding="utf-8", newline="")
+
+        localization = extracted / LOCALIZATION_DIR
+        if localization.is_dir():
+            shutil.rmtree(localization)
+            _log(log, "  Removed resource/localization")
+
+        backup_path: Path | None = None
+        if create_backup:
+            backup_path = mod_vpk.with_suffix(mod_vpk.suffix + ".bak")
+            shutil.copy2(mod_vpk, backup_path)
+            _log(log, f"  Backup: {backup_path.name}")
+
+        _log(log, "[5/5] Rebuilding VPK in place...")
+        files_written = build_vpk_from_directory(extracted, mod_vpk)
+        _log(log, f"  Wrote {files_written} files")
+        _log(log, "DONE! VPK updated in place.")
+
+    return UpdateResult(mod_vpk, backup_path, files_written, stats)
+

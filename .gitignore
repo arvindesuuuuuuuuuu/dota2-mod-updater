@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+*.spec
+*.bak
+
+# The original compiled distribution is retained locally for reference.
+D2Thoughts Mod Updater.exe
+_internal/
+
