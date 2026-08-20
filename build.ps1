@@ -3,6 +3,7 @@ $ErrorActionPreference = "Stop"
 $projectRoot = $PSScriptRoot
 $venv = Join-Path $projectRoot ".venv"
 $python = Join-Path $venv "Scripts\python.exe"
+$buildDir = Join-Path $projectRoot "build"
 
 if (-not (Test-Path -LiteralPath $python)) {
     if (Get-Command py -ErrorAction SilentlyContinue) {
@@ -22,8 +23,19 @@ if (-not (Test-Path -LiteralPath $python)) {
     --clean `
     --windowed `
     --onedir `
+    --specpath $buildDir `
+    --workpath $buildDir `
     --paths (Join-Path $projectRoot "src") `
-    --name "D2Thoughts Mod Updater" `
-    (Join-Path $projectRoot "run_updater.py")
+    --name "Dota 2 Mod Updater" `
+    (Join-Path $projectRoot "run_dota2_mod_updater.py")
 
-Write-Host "Built application: $projectRoot\dist\D2Thoughts Mod Updater"
+$resolvedProject = [IO.Path]::GetFullPath($projectRoot)
+$resolvedBuild = [IO.Path]::GetFullPath($buildDir)
+if (-not $resolvedBuild.StartsWith($resolvedProject + [IO.Path]::DirectorySeparatorChar)) {
+    throw "Refusing to clean a build directory outside the project."
+}
+if (Test-Path -LiteralPath $resolvedBuild) {
+    Remove-Item -LiteralPath $resolvedBuild -Recurse -Force
+}
+
+Write-Host "Built application: $projectRoot\dist\Dota 2 Mod Updater"

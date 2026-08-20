@@ -13,6 +13,7 @@ from .vpk import VPKArchive, build_vpk_from_directory
 
 ITEMS_GAME = "scripts/items/items_game.txt"
 LOCALIZATION_DIR = Path("resource") / "localization"
+MOD_INSTALL_REL = Path("game") / "Dota2SkinChanger" / "pak01_dir.vpk"
 Log = Callable[[str], None]
 
 
@@ -20,6 +21,7 @@ Log = Callable[[str], None]
 class UpdateResult:
     output_path: Path
     backup_path: Path | None
+    install_path: Path | None
     files_written: int
     merge: MergeStats
 
@@ -34,9 +36,10 @@ def update_mod_vpk(
     mod_vpk: str | Path,
     *,
     create_backup: bool = True,
+    install_mod: bool = False,
     log: Log | None = None,
 ) -> UpdateResult:
-    """Merge current Dota item definitions into a mod and rebuild it in place."""
+    """Update a mod VPK and optionally install it into the Dota 2 game folder."""
     dota_directory = Path(dota_directory)
     mod_vpk = Path(mod_vpk)
     original_vpk = dota_directory / ORIGINAL_VPK_REL
@@ -48,7 +51,7 @@ def update_mod_vpk(
     if original_vpk.resolve() == mod_vpk.resolve():
         raise ValueError("Select a modded VPK, not Dota 2's original pak01_dir.vpk")
 
-    with tempfile.TemporaryDirectory(prefix="d2thoughts_mod_") as temp_name:
+    with tempfile.TemporaryDirectory(prefix="dota2_mod_updater_") as temp_name:
         temp = Path(temp_name)
         extracted = temp / "mod"
 
@@ -90,7 +93,14 @@ def update_mod_vpk(
         _log(log, "[5/5] Rebuilding VPK in place...")
         files_written = build_vpk_from_directory(extracted, mod_vpk)
         _log(log, f"  Wrote {files_written} files")
-        _log(log, "DONE! VPK updated in place.")
 
-    return UpdateResult(mod_vpk, backup_path, files_written, stats)
+    install_path: Path | None = None
+    if install_mod:
+        install_path = dota_directory / MOD_INSTALL_REL
+        install_path.parent.mkdir(parents=True, exist_ok=True)
+        if install_path.resolve() != mod_vpk.resolve():
+            shutil.copy2(mod_vpk, install_path)
+        _log(log, f"  Installed mod: {install_path}")
 
+    _log(log, "DONE! VPK updated and installed." if install_path else "DONE! VPK updated in place.")
+    return UpdateResult(mod_vpk, backup_path, install_path, files_written, stats)

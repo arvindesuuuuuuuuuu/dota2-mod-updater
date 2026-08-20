@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from d2thoughts_updater.vpk import VPKArchive, build_vpk
+from dota2_mod_updater.vpk import VPKArchive, build_vpk
 
 
 class VPKTests(unittest.TestCase):

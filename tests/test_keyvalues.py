@@ -1,6 +1,6 @@
 import unittest
 
-from d2thoughts_updater.keyvalues import fix_kv_format, merge_items_game
+from dota2_mod_updater.keyvalues import fix_kv_format, merge_items_game
 
 
 OFFICIAL = '''"items_game"

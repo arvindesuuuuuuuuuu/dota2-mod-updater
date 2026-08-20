@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from d2thoughts_updater.updater import ITEMS_GAME, update_mod_vpk
-from d2thoughts_updater.vpk import VPKArchive, build_vpk
+from dota2_mod_updater.updater import ITEMS_GAME, update_mod_vpk
+from dota2_mod_updater.vpk import VPKArchive, build_vpk
 
 from test_keyvalues import MODDED, OFFICIAL
 
@@ -28,10 +28,15 @@ class UpdaterTests(unittest.TestCase):
             )
             original_mod = mod.read_bytes()
 
-            result = update_mod_vpk(dota, mod)
+            result = update_mod_vpk(dota, mod, install_mod=True)
 
             self.assertEqual(result.backup_path, mod.with_suffix(".vpk.bak"))
             self.assertEqual(result.backup_path.read_bytes(), original_mod)
+            self.assertEqual(
+                result.install_path,
+                dota / "game" / "Dota2SkinChanger" / "pak01_dir.vpk",
+            )
+            self.assertEqual(result.install_path.read_bytes(), mod.read_bytes())
             updated = VPKArchive(mod)
             self.assertNotIn("resource/localization/english.txt", updated.file_list)
             self.assertEqual(updated.read("materials/custom.vmat_c"), b"preserved")
