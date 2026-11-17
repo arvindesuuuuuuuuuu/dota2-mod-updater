@@ -7,8 +7,8 @@ build/
 dist/
 *.spec
 *.bak
+*.orig
 
 # The original compiled distribution is retained locally for reference.
 D2Thoughts Mod Updater.exe
 _internal/
-
