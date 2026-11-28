@@ -8,7 +8,7 @@ from typing import Callable
 
 from .keyvalues import MergeStats, merge_items_game
 from .paths import ORIGINAL_VPK_REL, is_dota_directory
-from .vpk import VPKArchive, build_vpk_from_directory
+from .vpk import VPKArchive, build_vpk_from_directory, resolve_vpk_directory_path
 
 
 ITEMS_GAME = "scripts/items/items_game.txt"
@@ -41,13 +41,16 @@ def update_mod_vpk(
 ) -> UpdateResult:
     """Update a mod VPK and optionally install it into the Dota 2 game folder."""
     dota_directory = Path(dota_directory)
-    mod_vpk = Path(mod_vpk)
+    selected_vpk = Path(mod_vpk)
+    mod_vpk = resolve_vpk_directory_path(selected_vpk)
     original_vpk = dota_directory / ORIGINAL_VPK_REL
 
     if not is_dota_directory(dota_directory):
         raise FileNotFoundError(f"Original VPK not found: {original_vpk}")
     if not mod_vpk.is_file():
         raise FileNotFoundError(f"Modded VPK not found: {mod_vpk}")
+    if selected_vpk != mod_vpk:
+        _log(log, f"Selected a numbered VPK data part; using its archive index: {mod_vpk}")
     if original_vpk.resolve() == mod_vpk.resolve():
         raise ValueError("Select a modded VPK, not Dota 2's original pak01_dir.vpk")
 

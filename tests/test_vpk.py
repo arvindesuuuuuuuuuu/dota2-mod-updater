@@ -2,7 +2,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dota2_mod_updater.vpk import VPKArchive, build_vpk
+from dota2_mod_updater.vpk import (
+    VPKArchive,
+    VPKError,
+    build_vpk,
+    resolve_vpk_directory_path,
+)
 
 
 class VPKTests(unittest.TestCase):
@@ -31,6 +36,24 @@ class VPKTests(unittest.TestCase):
 
             self.assertEqual(VPKArchive(archive_path).extract_all(destination), 1)
             self.assertEqual((destination / "a" / "b.txt").read_bytes(), b"content")
+
+    def test_numbered_vpk_data_part_resolves_to_directory_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            data_part = root / "pak01_000.vpk"
+            directory_archive = root / "pak01_dir.vpk"
+            data_part.write_bytes(b"external archive data")
+            build_vpk([("entry.txt", b"archive index")], directory_archive)
+
+            self.assertEqual(resolve_vpk_directory_path(data_part), directory_archive)
+
+    def test_numbered_vpk_data_part_without_directory_archive_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            data_part = Path(name) / "pak01_000.vpk"
+            data_part.write_bytes(b"external archive data")
+
+            with self.assertRaisesRegex(VPKError, "matching directory archive was not found"):
+                resolve_vpk_directory_path(data_part)
 
 
 if __name__ == "__main__":

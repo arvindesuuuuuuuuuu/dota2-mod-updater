@@ -1,62 +1,68 @@
-param(
-    [ValidateSet("All", "Updater", "Matchmaking")]
-    [string]$Target = "All"
-)
-
 $ErrorActionPreference = "Stop"
 
 $projectRoot = $PSScriptRoot
 $venv = Join-Path $projectRoot ".venv"
 $python = Join-Path $venv "Scripts\python.exe"
 $buildDir = Join-Path $projectRoot "build"
+$distDir = Join-Path $projectRoot "dist"
+$releaseDir = Join-Path $projectRoot "Release"
+$specDir = Join-Path $buildDir "specs"
+$appName = "Dota 2 Mod Updater"
 
 if (-not (Test-Path -LiteralPath $python)) {
     if (Get-Command py -ErrorAction SilentlyContinue) {
-        py -3 -m venv $venv
+        & py -3 -m venv $venv
     } elseif (Get-Command python -ErrorAction SilentlyContinue) {
-        python -m venv $venv
+        & python -m venv $venv
     } else {
         throw "Python 3.11 or newer was not found."
     }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Creating the build environment failed (exit code $LASTEXITCODE)."
+    }
+}
+
+if (-not (Test-Path -LiteralPath $python)) {
+    throw "The Python virtual environment was not created: $python"
 }
 
 & $python -m pip install --upgrade pip
-& $python -m pip install -e ".[build]"
-& $python -m unittest discover -s tests -v
+if ($LASTEXITCODE -ne 0) { throw "Upgrading pip failed (exit code $LASTEXITCODE)." }
 
-if ($Target -in @("All", "Updater")) {
-    & $python -m PyInstaller `
-        --noconfirm `
-        --clean `
-        --windowed `
-        --onedir `
-        --specpath $buildDir `
-        --workpath $buildDir `
-        --paths (Join-Path $projectRoot "src") `
-        --name "Dota 2 Mod Updater" `
-        (Join-Path $projectRoot "run_dota2_mod_updater.py")
-    Write-Host "Built application: $projectRoot\dist\Dota 2 Mod Updater"
-}
+$projectSpec = $projectRoot + "[build]"
+& $python -m pip install -e $projectSpec
+if ($LASTEXITCODE -ne 0) { throw "Installing build dependencies failed (exit code $LASTEXITCODE)." }
 
-if ($Target -in @("All", "Matchmaking")) {
-    & $python -m PyInstaller `
-        --noconfirm `
-        --clean `
-        --windowed `
-        --onedir `
-        --specpath $buildDir `
-        --workpath $buildDir `
-        --paths (Join-Path $projectRoot "src") `
-        --name "Dota 2 Matchmaking Fixer" `
-        (Join-Path $projectRoot "run_fix_matchmaking.py")
-    Write-Host "Built application: $projectRoot\dist\Dota 2 Matchmaking Fixer"
-}
+& $python -m unittest discover -s (Join-Path $projectRoot "tests") -v
+if ($LASTEXITCODE -ne 0) { throw "The test suite failed (exit code $LASTEXITCODE)." }
 
-$resolvedProject = [IO.Path]::GetFullPath($projectRoot)
-$resolvedBuild = [IO.Path]::GetFullPath($buildDir)
-if (-not $resolvedBuild.StartsWith($resolvedProject + [IO.Path]::DirectorySeparatorChar)) {
-    throw "Refusing to clean a build directory outside the project."
-}
-if (Test-Path -LiteralPath $resolvedBuild) {
-    Remove-Item -LiteralPath $resolvedBuild -Recurse -Force
-}
+$commonArgs = @(
+    "-m", "PyInstaller",
+    "--noconfirm",
+    "--clean",
+    "--windowed",
+    "--specpath", $specDir,
+    "--paths", (Join-Path $projectRoot "src"),
+    "--name", $appName
+)
+$entryPoint = Join-Path $projectRoot "run_dota2_mod_updater.py"
+
+$oneDirArgs = $commonArgs + @(
+    "--onedir",
+    "--distpath", $distDir,
+    "--workpath", (Join-Path $buildDir ($appName + "-onedir")),
+    $entryPoint
+)
+& $python @oneDirArgs
+if ($LASTEXITCODE -ne 0) { throw "Building the folder-based app failed (exit code $LASTEXITCODE)." }
+Write-Host "Built folder-based app: $distDir\$appName\$appName.exe"
+
+$oneFileArgs = $commonArgs + @(
+    "--onefile",
+    "--distpath", $releaseDir,
+    "--workpath", (Join-Path $buildDir ($appName + "-onefile")),
+    $entryPoint
+)
+& $python @oneFileArgs
+if ($LASTEXITCODE -ne 0) { throw "Building the standalone executable failed (exit code $LASTEXITCODE)." }
+Write-Host "Built standalone executable: $releaseDir\$appName.exe"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import binascii
 import io
 import os
+import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -15,6 +16,27 @@ EMBEDDED_ARCHIVE = 0x7FFF
 
 class VPKError(ValueError):
     pass
+
+
+_VPK_DATA_PART_RE = re.compile(r"^(?P<prefix>.+)_\d{3}\.vpk$", re.IGNORECASE)
+
+
+def resolve_vpk_directory_path(path: str | Path) -> Path:
+    """Resolve a numbered VPK data part to its matching directory archive."""
+    candidate = Path(path)
+    match = _VPK_DATA_PART_RE.fullmatch(candidate.name)
+    if match is None:
+        return candidate
+
+    directory_archive = candidate.with_name(f"{match.group('prefix')}_dir.vpk")
+    if directory_archive.is_file():
+        return directory_archive
+    if candidate.is_file():
+        raise VPKError(
+            f"{candidate.name} is a VPK data part, not an archive index. "
+            f"Its matching directory archive was not found: {directory_archive.name}"
+        )
+    return candidate
 
 
 @dataclass(frozen=True)

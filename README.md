@@ -1,180 +1,114 @@
-# Dota 2 Mod Updater & Matchmaking Fixer
+# Dota 2 Mod Updater
 
-A fast, offline, zero-dependency Python toolkit for keeping custom Dota 2 VPK skin mods and matchmaking signatures working across official Valve patches.
+A Windows desktop app for updating custom Dota 2 VPK mods against the current game files. The optional **Fix Matchmaking** setting runs the local configuration repair from the same app after a successful VPK update; there is no separate fixer application.
 
-The repository ships **two standalone desktop applications** (plus full CLI support for automation):
+## Features
 
-| Application | Entry Script | Compiled Output | Purpose |
-| :--- | :--- | :--- | :--- |
-| **Dota 2 Mod Updater** | `run_dota2_mod_updater.py` | `dist\Dota 2 Mod Updater\` | Merges a modded VPK's item definitions into the latest official `items_game.txt`, rebuilds the VPK in place with `.bak` backup, and optionally installs to `game/Dota2SkinChanger/pak01_dir.vpk`. |
-| **Dota 2 Matchmaking Fixer** | `run_fix_matchmaking.py` / `FixMatchmaking.bat` | `dist\Dota 2 Matchmaking Fixer\` | Repairs post-update matchmaking blocks by syncing `SearchPaths` in `gameinfo_branchspecific.gi` with the current `gameinfo.gi` and signing SHA-1 + little-endian CRC-32 into `dota.signatures` (or restoring clean vanilla files). |
+- Updates custom VPK archives using the current `items_game.txt` from the installed Dota 2 VPK.
+- Supports VPK v1/v2 directory archives, including multipart VPKs. If you select a numbered data part such as `pak01_000.vpk`, the app locates its matching `pak01_dir.vpk` index.
+- Creates a `.bak` backup before rebuilding the selected archive.
+- Optionally installs the updated archive under `game/Dota2SkinChanger/`.
+- Optionally repairs local matchmaking configuration after the VPK update by syncing mod search paths and updating the local signature entry.
 
----
+> **Important:** Close Dota 2 before running an update. The **Fix Matchmaking** option edits local game configuration and signature files; it does not guarantee online matchmaking compatibility or that modified files are permitted. Review Valve's current rules before using modified files online. The option is off by default.
 
-## Post-Update Workflow
+## Download / Release builds
 
-Whenever Valve releases a Dota 2 patch:
+The standalone Windows app is built at:
 
-1. **Close Dota 2** completely.
-2. **Update your Mod VPK** — Launch **Dota 2 Mod Updater**, confirm your Dota 2 directory and modded `.vpk`, and click **UPDATE VPK** (auto-installs to `game/Dota2SkinChanger/pak01_dir.vpk` by default).
-3. **Fix Matchmaking** — Launch **Dota 2 Matchmaking Fixer** (or run `python run_fix_matchmaking.py --fix`) and click **FIX MATCHMAKING** to sync `SearchPaths` and re-sign `dota.signatures` for the new client build.
-4. **Launch Dota 2** and queue normally.
-
----
-
-## Requirements
-
-- **Python 3.11+** (standard library only — `tkinter` required for the desktop GUIs; zero third-party runtime dependencies).
-- **PyInstaller 6.0+** *(optional, only required when building standalone Windows `.exe` bundles)*.
-
----
-
-## Quick Start (Run from Source)
-
-Both entry scripts automatically bootstrap `src/` onto `sys.path`, so you can run them directly from a fresh clone without installing anything:
-
-```powershell
-# Launch the Mod Updater desktop GUI
-py -3 run_dota2_mod_updater.py
-
-# Launch the Matchmaking Fixer desktop GUI
-py -3 run_fix_matchmaking.py
+```text
+Release\Dota 2 Mod Updater.exe
 ```
 
-On Windows, you can also double-click `FixMatchmaking.bat` to launch the compiled executable (if built) or run `run_fix_matchmaking.py` automatically.
+The folder-based build, which can start faster, is at:
 
-### Editable Virtual Environment Setup
+```text
+dist\Dota 2 Mod Updater\Dota 2 Mod Updater.exe
+```
+
+Launch either executable. No separate Python installation is needed to run a packaged build.
+
+## Run from source
+
+Requires Windows, Python 3.11+, and Tkinter.
+
+```powershell
+py -3 run_dota2_mod_updater.py
+```
+
+To install the package in a virtual environment:
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
-
-# Launch GUI apps via installed entry points
 .\.venv\Scripts\dota2-mod-updater.exe
-.\.venv\Scripts\dota2-fix-matchmaking.exe
 ```
 
-*(If the `py` launcher is unavailable, substitute `python -m venv .venv`.)*
+## Using the app
 
----
+1. Close Dota 2.
+2. Select the Dota 2 installation directory.
+3. Select the custom VPK archive. For multipart archives, select the small `pak01_dir.vpk` index; selecting a numbered part automatically switches to its index.
+4. Choose whether to create a `.bak` backup and auto-install the rebuilt VPK.
+5. Optionally enable **Fix Matchmaking** to repair local mod search paths and signatures after the VPK update.
+6. Click **UPDATE VPK** and confirm the selected actions.
 
-## Matchmaking Fixer CLI Usage
+The matchmaking repair uses the `Dota2SkinChanger` mod folder. It creates `.orig` baselines of the relevant configuration files before applying changes. It does not delete VPK archives.
 
-`run_fix_matchmaking.py` (and `dota2-fix-matchmaking-cli`) doubles as a full command-line tool whenever arguments are passed:
+## Building on Windows
+
+`build.ps1` creates a virtual environment, installs PyInstaller, runs the tests, and builds both app formats:
 
 ```powershell
-# Inspect current matchmaking & signature health (exit code 0 = healthy, 2 = needs repair)
-py -3 run_fix_matchmaking.py --status
-
-# Repair SearchPaths and re-sign dota.signatures (keeps mods enabled)
-py -3 run_fix_matchmaking.py --fix
-
-# Repair with an explicit Dota 2 path, custom mod folder, and automatic dota2.exe shutdown
-py -3 run_fix_matchmaking.py --fix --dota-dir "D:\SteamLibrary\steamapps\common\dota 2 beta" --mod-folder Dota2SkinChanger --force-close
-
-# Strip custom SearchPaths and signature overrides to restore 100% vanilla matchmaking
-py -3 run_fix_matchmaking.py --restore
+powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-| Flag | Description |
-| :--- | :--- |
-| `--fix` | Sync `SearchPaths` in `gameinfo_branchspecific.gi` and sign `dota.signatures` while keeping mods mounted. |
-| `--restore` | Remove mod `SearchPaths` and post-`DIGEST` signature overrides, restoring byte-verified Valve vanilla files without deleting your mod VPK. |
-| `--status` | Print diagnostic report (`ready_modded`, `ready_vanilla`, `broken_unsigned`, `broken_stale_paths`, `broken_gameinfo_polluted`, etc.). |
-| `--dota-dir PATH` | Override automatic Steam library / registry detection with an explicit `dota 2 beta` folder path. |
-| `--mod-folder NAME` | Mod directory inside `game/` to mount (defaults to auto-detected folder or `Dota2SkinChanger`). |
-| `--no-backup` | Skip writing `.orig` clean baseline backups during `--fix`. |
-| `--force-close` | Terminate running `dota2.exe` processes automatically before patching files. |
+Outputs:
 
----
+- `Release\Dota 2 Mod Updater.exe` — standalone executable.
+- `dist\Dota 2 Mod Updater\` — folder-based executable and runtime files.
 
-## Building Standalone Windows Applications
+The first build needs an internet connection to download PyInstaller and its build dependencies.
 
-`build.ps1` creates `.venv`, installs PyInstaller, runs the full unit test suite, and packages one-directory Windows executables under `dist\`:
+## Tests
 
 ```powershell
-# Build BOTH "Dota 2 Mod Updater" and "Dota 2 Matchmaking Fixer"
-.\build.ps1
-
-# Build only the Mod Updater
-.\build.ps1 -Target Updater
-
-# Build only the Matchmaking Fixer
-.\build_fix_matchmaking.ps1
-```
-
-Compiled outputs:
-- `dist\Dota 2 Mod Updater\Dota 2 Mod Updater.exe`
-- `dist\Dota 2 Matchmaking Fixer\Dota 2 Matchmaking Fixer.exe`
-
----
-
-## How It Works
-
-### 1. VPK & KeyValues Merge Policy (`updater.py`, `keyvalues.py`, `vpk.py`)
-- Reads the current `scripts/items/items_game.txt` directly from Dota 2's local `game/dota/pak01_dir.vpk` (supports VPK v1 & v2 directory archives and multipart `pak01_NNN.vpk` data files).
-- For item IDs shared between Valve's file and the modded VPK:
-  - Applies modified top-level scalar fields (while filtering out legacy promotional `item_description` spam).
-  - Replaces `visuals` and `portraits` blocks with the mod's customizations and normalizes bare `"asset_modifier"` keys to `"asset_modifier0"`.
-- Appends custom mod-only item IDs and retains all newly released official Valve items.
-- Strips `resource/localization` from the extracted mod tree to avoid outdated localization overrides, creates a `.vpk.bak` backup, and atomically writes a deterministic single-file VPK v1 archive.
-
-### 2. Matchmaking & Signature Repair (`matchmaking.py`)
-- **Why Matchmaking Breaks After Updates:** Source 2 validates core files against `game/bin/win64/dota.signatures` on startup and before entering matchmaking queues. When Valve updates Dota 2, `dota.signatures` and/or `gameinfo.gi` are replaced, leaving patched `gameinfo_branchspecific.gi` configurations unsigned or out of sync.
-- **Dynamic `SearchPaths` Sync:** Rather than hardcoding outdated `SearchPaths` templates, the fixer reads the `SearchPaths` block from your *currently installed* `game/dota/gameinfo.gi`, injects `Game <ModFolder>` and `Mod <ModFolder>` ahead of `dota`, and splices that block into `game/dota/gameinfo_branchspecific.gi`. If a legacy tool polluted `gameinfo.gi` directly, those foreign lines are cleaned automatically.
-- **Build-Safe `dota.signatures` Signing:** Older scripts often restore a stale `.signatures_backup` saved weeks earlier, overwriting Valve's new `dota2.exe` hashes and locking the client out of matchmaking. This tool **never** overwrites `dota.signatures` with stale backups: it strips only post-`DIGEST:` override lines from the *currently installed* `dota.signatures`, computes the exact uppercase SHA-1 and little-endian CRC-32 of `gameinfo_branchspecific.gi`, and appends:
-  ```text
-  ...\..\..\dota\gameinfo_branchspecific.gi~SHA1:<40-HEX>;CRC:<8-LE-HEX>
-  ```
-- **Byte-Verified Vanilla Restore:** When restoring vanilla files, the fixer verifies the reconstructed `gameinfo_branchspecific.gi` against Valve's official pre-`DIGEST` SHA-1 and CRC-32 entry in `dota.signatures`.
-
----
-
-## Project Layout
-
-```text
-dota2-mod-updater/
-├── FixMatchmaking.bat                  # One-click Windows launcher for Matchmaking Fixer
-├── build.ps1                           # PyInstaller build script (Updater, Matchmaking, or All)
-├── build_fix_matchmaking.ps1           # Dedicated PyInstaller build wrapper for Matchmaking Fixer
-├── pyproject.toml                      # Package metadata and GUI/CLI entry points
-├── run_dota2_mod_updater.py            # Standalone entry script for Dota 2 Mod Updater
-├── run_fix_matchmaking.py              # Standalone entry script for Dota 2 Matchmaking Fixer
-├── src/dota2_mod_updater/
-│   ├── __init__.py                     # Public package exports
-│   ├── __main__.py                     # python -m dota2_mod_updater entry
-│   ├── gui.py                          # Modern dark Tkinter UI for Mod Updater
-│   ├── keyvalues.py                    # Valve KeyValues tokenizer, formatter, and item merger
-│   ├── matchmaking.py                  # SearchPaths sync, SHA-1/CRC-32 signing, and vanilla restore
-│   ├── matchmaking_gui.py              # Modern dark Tkinter UI + CLI for Matchmaking Fixer
-│   ├── paths.py                        # Steam registry, libraryfolders.vdf, and Dota 2 path detection
-│   ├── updater.py                      # End-to-end VPK extraction, merge, backup, and install workflow
-│   └── vpk.py                          # Pure-Python VPK v1/v2 reader and deterministic VPK v1 writer
-└── tests/
-    ├── test_keyvalues.py               # KeyValues formatting and merge unit tests
-    ├── test_matchmaking.py             # Signature hashing, post-patch update, CLI, and restore tests
-    ├── test_updater.py                 # End-to-end VPK update and auto-install tests
-    └── test_vpk.py                     # Binary VPK round-trip and extraction tests
-```
-
----
-
-## Running Tests
-
-```powershell
+$env:PYTHONPATH = "$PWD\src"
 py -3 -m unittest discover -s tests -v
 ```
 
-On Linux / macOS:
+On Linux/macOS, for the format and merge tests:
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
----
+## Project layout
 
-## Safety & Troubleshooting
+```text
+dota2-mod-updater/
+├── build.ps1
+├── pyproject.toml
+├── run_dota2_mod_updater.py
+├── src/dota2_mod_updater/
+│   ├── gui.py
+│   ├── keyvalues.py
+│   ├── matchmaking.py
+│   ├── paths.py
+│   ├── updater.py
+│   └── vpk.py
+└── tests/
+    ├── test_gui_workflow.py
+    ├── test_keyvalues.py
+    ├── test_matchmaking.py
+    ├── test_updater.py
+    └── test_vpk.py
+```
 
-- **Always close Dota 2 before updating VPKs or fixing matchmaking.** Both tools check for running processes and write files atomically via temporary `.tmp` swaps.
-- **Original Game VPK Protection:** `update_mod_vpk` explicitly rejects attempts to select or overwrite Dota 2's official `game/dota/pak01_dir.vpk`.
-- **Clean Recovery:** If Dota 2 ever fails to queue due to third-party mod conflicts, run `py -3 run_fix_matchmaking.py --restore` (or click **RESTORE VANILLA** in **Dota 2 Matchmaking Fixer**) to return `gameinfo.gi`, `gameinfo_branchspecific.gi`, and `dota.signatures` to verified Valve stock without deleting your mod archives.
+## Troubleshooting
+
+- **Invalid VPK signature:** Select the matching `pak01_dir.vpk` index instead of a numbered data part. The app resolves this automatically when the matching index is present.
+- **Dota 2 is running:** Close the game and retry. The integrated matchmaking repair requires the client to be closed.
+- **Module import errors while running tests:** Set `PYTHONPATH` to the repository's `src` directory as shown above, or install the package with `python -m pip install -e .`.
+- **Missing Release executable:** Run `powershell -ExecutionPolicy Bypass -File .\build.ps1` from the repository root.
+- **Write/permission errors:** Ensure Dota 2 and Steam are closed and that your account can write to the selected Steam library and mod archive.

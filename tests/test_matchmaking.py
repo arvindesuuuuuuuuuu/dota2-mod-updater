@@ -13,7 +13,6 @@ from dota2_mod_updater.matchmaking import (
     restore_vanilla_matchmaking,
     validate_mod_folder,
 )
-from dota2_mod_updater.matchmaking_gui import cli_main
 from dota2_mod_updater.vpk import build_vpk
 
 
@@ -184,17 +183,6 @@ class MatchmakingTests(unittest.TestCase):
             mock_running.return_value = True
             with self.assertRaises(MatchmakingError):
                 fix_matchmaking(dota)
-
-    def test_cli_workflow_status_fix_restore(self, _mock_running) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            dota = _create_mock_dota(Path(tmp))
-            self.assertEqual(cli_main(["--status", "--dota-dir", str(dota)]), 0)
-            self.assertEqual(
-                cli_main(["--fix", "--dota-dir", str(dota), "--mod-folder", "Dota2SkinChanger"]),
-                0,
-            )
-            self.assertEqual(cli_main(["--status", "--dota-dir", str(dota)]), 0)
-            self.assertEqual(cli_main(["--restore", "--dota-dir", str(dota)]), 0)
 
     def test_invalid_mod_folder_rejected(self, _mock_running) -> None:
         for invalid in ("", "../escape", "dota", "core", "a/b", r"a\b"):

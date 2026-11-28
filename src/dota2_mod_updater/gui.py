@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import traceback
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from .matchmaking import DEFAULT_MOD_FOLDER, fix_matchmaking, is_dota_running
 from .paths import find_dota2_dir, is_dota_directory
 from .updater import UpdateResult, update_mod_vpk
+from .vpk import VPKError, resolve_vpk_directory_path
 
 
 # -----------------------------------------------------------------------------
@@ -55,6 +58,7 @@ class App:
         self.mod_vpk = tk.StringVar()
         self.backup = tk.BooleanVar(value=True)
         self.install_mod = tk.BooleanVar(value=True)
+        self.repair_matchmaking = tk.BooleanVar(value=False)
 
         self.is_working = False
 
@@ -358,7 +362,14 @@ class App:
         )
         self.install_check.pack(anchor="w", pady=2)
 
-        tk.Frame(right, bg=BORDER, height=1).pack(fill="x", pady=(12, 12))
+        self.matchmaking_check = self._option_check(
+            right,
+            text="Fix Matchmaking",
+            variable=self.repair_matchmaking,
+        )
+        self.matchmaking_check.pack(anchor="w", pady=2)
+
+        tk.Frame(right, bg=BORDER, height=1).pack(fill="x", pady=(8, 8))
 
         self.update_button = tk.Button(
             right,
@@ -534,8 +545,20 @@ class App:
         )
 
         if selected:
-            self.mod_vpk.set(selected)
-            self._append_log(f"Set target mod VPK: {selected}", "success")
+            try:
+                archive_path = resolve_vpk_directory_path(selected)
+            except VPKError as exc:
+                messagebox.showerror("Invalid VPK Selection", str(exc), parent=self.root)
+                return
+
+            self.mod_vpk.set(str(archive_path))
+            if archive_path != Path(selected):
+                self._append_log(
+                    f"Selected a numbered data part; using its directory archive: {archive_path}",
+                    "success",
+                )
+            else:
+                self._append_log(f"Set target mod VPK: {archive_path}", "success")
             self._refresh_selection_state()
 
     def _refresh_selection_state(self) -> None:
@@ -629,6 +652,14 @@ class App:
             )
             return
 
+        if self.repair_matchmaking.get() and is_dota_running():
+            messagebox.showerror(
+                "Close Dota 2",
+                "Close Dota 2 before updating the VPK and repairing matchmaking configuration.",
+                parent=self.root,
+            )
+            return
+
         backup_note = (
             "A .bak backup file will be generated."
             if self.backup.get()
@@ -640,13 +671,19 @@ class App:
             if self.install_mod.get()
             else "The modified archive will not be auto-installed."
         )
+        matchmaking_note = (
+            "Matchmaking configuration will be repaired after the VPK update."
+            if self.repair_matchmaking.get()
+            else "Matchmaking configuration will not be changed."
+        )
 
         if not messagebox.askyesno(
             "Confirm Update Process",
             f"The selected archive will be rebuilt:\n\n"
             f"{mod}\n\n"
             f"{backup_note}\n"
-            f"{install_note}",
+            f"{install_note}\n"
+            f"{matchmaking_note}",
             icon="warning",
             parent=self.root,
         ):
@@ -661,11 +698,14 @@ class App:
             cursor="arrow",
         )
 
-        self.progress.configure(value=0)
-        self.progress_text.configure(text="0 / 5")
+        total_steps = 9 if self.repair_matchmaking.get() else 5
+        self.progress.configure(value=0, maximum=total_steps)
+        self.progress_text.configure(text=f"0 / {total_steps}")
 
         self._set_notice(
-            "Rebuilding archive... Please leave the application open.",
+            "Updating VPK and matchmaking configuration..."
+            if self.repair_matchmaking.get()
+            else "Rebuilding archive... Please leave the application open.",
             "working",
         )
 
@@ -676,6 +716,7 @@ class App:
                 mod,
                 self.backup.get(),
                 self.install_mod.get(),
+                self.repair_matchmaking.get(),
             ),
             daemon=True,
         ).start()
@@ -686,6 +727,7 @@ class App:
         mod: Path,
         backup: bool,
         install_mod: bool,
+        repair_matchmaking: bool,
     ) -> None:
         try:
             result = update_mod_vpk(
@@ -696,7 +738,14 @@ class App:
                 log=lambda message: self.events.put(("log", message)),
             )
 
-            self.events.put(("done", result))
+            if repair_matchmaking:
+                fix_matchmaking(
+                    dota,
+                    mod_folder=DEFAULT_MOD_FOLDER,
+                    log=self._log_matchmaking_progress,
+                )
+
+            self.events.put(("done", (result, repair_matchmaking)))
 
         except Exception as exc:
             self.events.put(
@@ -704,24 +753,33 @@ class App:
             )
 
     def _handle_log(self, message: str) -> None:
-        if message.startswith("[") and "/5]" in message:
-            try:
-                step = int(message[1])
-                self.progress.configure(value=step)
-                self.progress_text.configure(text=f"{step} / 5")
-            except ValueError:
-                pass
+        progress = re.match(r"^\[(\d+)/(\d+)\]", message)
+        if progress:
+            step, total = (int(value) for value in progress.groups())
+            if total == 5 and int(self.progress.cget("maximum")) == 9:
+                total = 9
+            self.progress.configure(value=step, maximum=total)
+            self.progress_text.configure(text=f"{step} / {total}")
 
         self._append_log(
             message,
             "success" if message.startswith("DONE") else None,
         )
 
-    def _finish_update(self, result: UpdateResult) -> None:
+    def _log_matchmaking_progress(self, message: str) -> None:
+        progress = re.match(r"^\[(\d+)/4\]", message)
+        if progress:
+            step = int(progress.group(1)) + 5
+            message = f"[{step}/9]{message[progress.end():]}"
+        self.events.put(("log", message))
+
+    def _finish_update(self, payload: tuple[UpdateResult, bool]) -> None:
+        result, matchmaking_fixed = payload
+        total_steps = 9 if matchmaking_fixed else 5
         self.is_working = False
 
-        self.progress.configure(value=5)
-        self.progress_text.configure(text="5 / 5")
+        self.progress.configure(value=total_steps, maximum=total_steps)
+        self.progress_text.configure(text=f"{total_steps} / {total_steps}")
 
         self.update_button.configure(
             state="normal",
@@ -746,6 +804,9 @@ class App:
 
         if result.install_path:
             details += f"\n\nInstalled Path:\n{result.install_path}"
+
+        if matchmaking_fixed:
+            details += "\n\nMatchmaking configuration repaired."
 
         messagebox.showinfo(
             "Update Complete",

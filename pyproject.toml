@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dota2-mod-updater"
 version = "1.1.0"
-description = "Update Dota 2 mod VPKs and repair matchmaking signatures after game updates."
+description = "Update custom Dota 2 mod VPK archives and optionally repair local matchmaking configuration."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
@@ -13,12 +13,8 @@ dependencies = []
 [project.optional-dependencies]
 build = ["pyinstaller>=6.0"]
 
-[project.scripts]
-dota2-fix-matchmaking-cli = "dota2_mod_updater.matchmaking_gui:cli_main"
-
 [project.gui-scripts]
 dota2-mod-updater = "dota2_mod_updater.gui:main"
-dota2-fix-matchmaking = "dota2_mod_updater.matchmaking_gui:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
