@@ -8,7 +8,7 @@ Zero Python or Tkinter runtime dependencies in the Linux binary — compiles to 
 
 | Dota 2 Mod Updater | Fix Matchmaking |
 | :---: | :---: |
-| ![Dota 2 Mod Updater](assets/screenshots/mod-updater.png) | ![Fix Matchmaking](assets/screenshots/fix-matchmaking.png) |
+| ![Dota 2 Mod Updater](assets/screenshots/updater-preview.png) | ![Fix Matchmaking](assets/screenshots/matchmaking-preview.png) |
 
 ## Features
 
@@ -133,8 +133,8 @@ dota2-mod-updater/
 │   ├── dota2-fix-matchmaking.svg
 │   ├── dota2-mod-updater.svg
 │   └── screenshots/
-│       ├── fix-matchmaking.png
-│       └── mod-updater.png
+│       ├── matchmaking-preview.png
+│       └── updater-preview.png
 ├── build.ps1
 ├── build_linux.sh
 ├── install_linux.sh
