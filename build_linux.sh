@@ -4,43 +4,28 @@ set -euo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 BUILD_DIR="$ROOT_DIR/build/linux"
-VENV_DIR="$ROOT_DIR/.venv"
 
-VERSION="$(python3 -c '
-import tomllib
-from pathlib import Path
-data = tomllib.loads((Path("pyproject.toml")).read_text(encoding="utf-8"))
-print(data["project"]["version"])
-')"
-ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
+DEB_ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+UNAME_ARCH="$(uname -m)"
 
-echo "==> Running unit tests..."
-PYTHONPATH="$ROOT_DIR/src" python3 -m unittest discover -s "$ROOT_DIR/tests" -v
+echo "==> Running Rust tests..."
+cargo test --manifest-path "$ROOT_DIR/Cargo.toml"
+
+echo "==> Building native Rust release binary..."
+cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml"
+BIN_PATH="$ROOT_DIR/target/release/dota2-mod-updater"
 
 rm -rf "$BUILD_DIR"
 mkdir -p "$DIST_DIR" "$BUILD_DIR"
 
-# 1. Build standalone PyInstaller binary & portable tar.gz bundle
-echo "==> Building standalone Linux binary (PyInstaller)..."
-if [[ ! -x "$VENV_DIR/bin/pyinstaller" ]]; then
-    python3 -m venv "$VENV_DIR"
-    "$VENV_DIR/bin/pip" install --quiet --upgrade pip
-    "$VENV_DIR/bin/pip" install --quiet "pyinstaller>=6.0"
-fi
-
-"$VENV_DIR/bin/pyinstaller" --noconfirm --clean --onefile --windowed \
-    --name dota2-mod-updater \
-    --paths "$ROOT_DIR/src" \
-    --distpath "$DIST_DIR" \
-    --workpath "$BUILD_DIR/pyinstaller" \
-    --specpath "$BUILD_DIR" \
-    "$ROOT_DIR/run_dota2_mod_updater.py"
-
-BUNDLE_NAME="dota2-mod-updater-v${VERSION}-linux-$(uname -m)"
+# 1. Portable tar.gz bundle
+BUNDLE_NAME="dota2-mod-updater-v${VERSION}-linux-${UNAME_ARCH}"
 BUNDLE_DIR="$BUILD_DIR/$BUNDLE_NAME"
 mkdir -p "$BUNDLE_DIR/assets"
-cp -f "$DIST_DIR/dota2-mod-updater" "$BUNDLE_DIR/dota2-mod-updater"
-chmod 755 "$BUNDLE_DIR/dota2-mod-updater"
+cp -f "$BIN_PATH" "$BUNDLE_DIR/dota2-mod-updater"
+cp -f "$BIN_PATH" "$DIST_DIR/dota2-mod-updater"
+chmod 755 "$BUNDLE_DIR/dota2-mod-updater" "$DIST_DIR/dota2-mod-updater"
 cp -f "$ROOT_DIR/assets/"*.svg "$BUNDLE_DIR/assets/"
 cp -f "$ROOT_DIR/README.md" "$BUNDLE_DIR/README.md"
 
@@ -79,7 +64,6 @@ Type=Application
 Name=$name
 Comment=$comment
 Exec=$exec_cmd
-Path=$BIN_DIR
 Icon=$icon
 Terminal=false
 Categories=Utility;
@@ -100,30 +84,22 @@ chmod 755 "$BUNDLE_DIR/install.sh"
 TAR_PATH="$DIST_DIR/${BUNDLE_NAME}.tar.gz"
 tar -C "$BUILD_DIR" -czf "$TAR_PATH" "$BUNDLE_NAME"
 
-# 2. Build Debian/Ubuntu .deb package
+# 2. Debian/Ubuntu .deb package
 echo "==> Building Debian/Ubuntu .deb package..."
 DEB_STAGE="$BUILD_DIR/deb"
 mkdir -p \
     "$DEB_STAGE/DEBIAN" \
-    "$DEB_STAGE/opt/dota2-mod-updater/src" \
     "$DEB_STAGE/usr/bin" \
     "$DEB_STAGE/usr/share/applications" \
     "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps"
 
-cp -r "$ROOT_DIR/src/dota2_mod_updater" "$DEB_STAGE/opt/dota2-mod-updater/src/"
-find "$DEB_STAGE/opt/dota2-mod-updater" -type d -name "__pycache__" -exec rm -rf {} +
-cp -f "$ROOT_DIR/run_dota2_mod_updater.py" "$DEB_STAGE/opt/dota2-mod-updater/run_dota2_mod_updater.py"
-cp -f "$ROOT_DIR/assets/"*.svg "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/"
-
-cat > "$DEB_STAGE/usr/bin/dota2-mod-updater" <<'EOF'
-#!/usr/bin/env bash
-exec env PYTHONPATH="/opt/dota2-mod-updater/src" python3 /opt/dota2-mod-updater/run_dota2_mod_updater.py "$@"
-EOF
+cp -f "$BIN_PATH" "$DEB_STAGE/usr/bin/dota2-mod-updater"
 cat > "$DEB_STAGE/usr/bin/dota2-fix-matchmaking" <<'EOF'
 #!/usr/bin/env bash
-exec env PYTHONPATH="/opt/dota2-mod-updater/src" python3 /opt/dota2-mod-updater/run_dota2_mod_updater.py --fix-matchmaking "$@"
+exec /usr/bin/dota2-mod-updater --fix-matchmaking "$@"
 EOF
 chmod 755 "$DEB_STAGE/usr/bin/dota2-mod-updater" "$DEB_STAGE/usr/bin/dota2-fix-matchmaking"
+cp -f "$ROOT_DIR/assets/"*.svg "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/"
 
 cat > "$DEB_STAGE/usr/share/applications/dota2-mod-updater.desktop" <<'EOF'
 [Desktop Entry]
@@ -156,15 +132,15 @@ Package: dota2-mod-updater
 Version: $VERSION
 Section: utils
 Priority: optional
-Architecture: all
-Depends: python3 (>= 3.11), python3-tk
+Architecture: $DEB_ARCH
+Depends: libgtk-3-0
 Maintainer: arvindesuuuuuuuuuu
 Description: Update custom Dota 2 VPK mod archives and repair local matchmaking
- Desktop utility for updating custom Dota 2 VPK archives against current
- game files and repairing local matchmaking search paths and signatures.
+ Native Rust desktop utility for updating custom Dota 2 VPK archives
+ against current game files and repairing local matchmaking config.
 EOF
 
-DEB_PATH="$DIST_DIR/dota2-mod-updater_${VERSION}_all.deb"
+DEB_PATH="$DIST_DIR/dota2-mod-updater_${VERSION}_${DEB_ARCH}.deb"
 dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DEB_PATH"
 
 echo "==> Release artifacts ready:"

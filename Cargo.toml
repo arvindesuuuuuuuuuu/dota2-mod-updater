@@ -1,0 +1,33 @@
+[package]
+name = "dota2-mod-updater"
+version = "1.2.0"
+edition = "2024"
+description = "Update custom Dota 2 VPK mod archives and repair local matchmaking configuration."
+
+[[bin]]
+name = "dota2-mod-updater"
+path = "rust/src/main.rs"
+
+[dependencies]
+crc32fast = "1.5"
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "system_fonts",
+    "wayland",
+    "x11",
+] }
+regex = "1.13"
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
+sha1 = "0.10"
+tempfile = "3.27"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
