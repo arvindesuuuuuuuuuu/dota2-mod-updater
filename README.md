@@ -73,12 +73,22 @@ Runs `cargo test`, compiles `target/release/dota2-mod-updater`, and outputs `dis
 
 ## Windows Quick Start
 
-### Packaged builds
+### Packaged builds & Installer
 
+- Windows installer: `Release\Dota 2 Mod Updater Setup.exe` (installs under `D:\Dota 2 Startup\Dota 2 Mod Updater` and creates Desktop & Start Menu shortcuts for both **Dota 2 Mod Updater** and **Fix Matchmaking**)
 - Standalone Windows executable: `Release\Dota 2 Mod Updater.exe`
 - Folder-based build: `dist\Dota 2 Mod Updater\Dota 2 Mod Updater.exe`
 
-### Build native Rust binary on Windows
+### Build native Rust binary & installer on Windows
+
+Requires Rust (`cargo`/`rustc`). To also build the installer, install Inno Setup 6.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+powershell -ExecutionPolicy Bypass -File .\build_installer.ps1
+```
+
+Or run directly with Cargo:
 
 ```powershell
 cargo build --release
@@ -130,17 +140,24 @@ dota2-mod-updater/
 ├── Cargo.toml
 ├── Cargo.lock
 ├── assets/
+│   ├── dota2-fix-matchmaking.ico
 │   ├── dota2-fix-matchmaking.svg
+│   ├── dota2-mod-updater.ico
 │   ├── dota2-mod-updater.svg
 │   └── screenshots/
 │       ├── matchmaking-preview.png
 │       └── updater-preview.png
 ├── build.ps1
+├── build.rs
+├── build_installer.ps1
 ├── build_linux.sh
 ├── install_linux.sh
+├── installer.iss
 ├── pyproject.toml
 ├── run_dota2_mod_updater.py
-├── rust/src/
+├── rust/
+│   ├── app.rc
+│   └── src/
 │   ├── keyvalues.rs
 │   ├── main.rs
 │   ├── matchmaking.rs

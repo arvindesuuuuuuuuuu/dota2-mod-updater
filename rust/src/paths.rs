@@ -42,41 +42,41 @@ fn registry_steam_roots() -> Vec<PathBuf> {
     roots
 }
 
+#[cfg(not(windows))]
 fn home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        env::var_os("USERPROFILE")
-            .or_else(|| env::var_os("HOME"))
-            .map(PathBuf::from)
-    }
-    #[cfg(not(windows))]
-    {
-        env::var_os("HOME").map(PathBuf::from)
-    }
+    env::var_os("HOME").map(PathBuf::from)
 }
 
 pub fn steam_roots() -> Vec<PathBuf> {
-    steam_roots_with(home_dir(), env::var("XDG_DATA_HOME").ok())
-}
-
-pub(crate) fn steam_roots_with(home: Option<PathBuf>, xdg_data_home: Option<String>) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-
     #[cfg(windows)]
     {
-        roots.extend(registry_steam_roots());
-        let pf86 = env::var("PROGRAMFILES(X86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
-        let pf = env::var("PROGRAMFILES").unwrap_or_else(|_| r"C:\Program Files".into());
-        roots.push(PathBuf::from(pf86).join("Steam"));
-        roots.push(PathBuf::from(pf).join("Steam"));
-        for drive in ['C', 'D', 'E', 'F', 'G', 'H'] {
-            for name in ["Steam", "SteamLibrary"] {
-                roots.push(PathBuf::from(format!("{drive}:/{name}")));
-                roots.push(PathBuf::from(format!("{drive}:/Games/{name}")));
-            }
-        }
-        return roots;
+        windows_steam_roots()
     }
+    #[cfg(not(windows))]
+    {
+        unix_steam_roots_with(home_dir(), env::var("XDG_DATA_HOME").ok())
+    }
+}
+
+#[cfg(windows)]
+fn windows_steam_roots() -> Vec<PathBuf> {
+    let mut roots = registry_steam_roots();
+    let pf86 = env::var("PROGRAMFILES(X86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
+    let pf = env::var("PROGRAMFILES").unwrap_or_else(|_| r"C:\Program Files".into());
+    roots.push(PathBuf::from(pf86).join("Steam"));
+    roots.push(PathBuf::from(pf).join("Steam"));
+    for drive in ['C', 'D', 'E', 'F', 'G', 'H'] {
+        for name in ["Steam", "SteamLibrary"] {
+            roots.push(PathBuf::from(format!("{drive}:/{name}")));
+            roots.push(PathBuf::from(format!("{drive}:/Games/{name}")));
+        }
+    }
+    roots
+}
+
+#[cfg(any(test, not(windows)))]
+pub(crate) fn unix_steam_roots_with(home: Option<PathBuf>, xdg_data_home: Option<String>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
 
     if let Some(xdg) = xdg_data_home {
         let trimmed = xdg.trim();
@@ -198,7 +198,7 @@ mod tests {
         let snap_steam = home.join("snap/steam/common/.local/share/Steam");
         let expected = make_fake_dota(&snap_steam.join("steamapps/common/dota 2 beta"));
 
-        let roots = steam_roots_with(Some(home), None);
+        let roots = unix_steam_roots_with(Some(home), None);
         assert_eq!(find_dota2_dir_in(roots), Some(expected));
     }
 
@@ -216,7 +216,7 @@ mod tests {
         )
         .unwrap();
 
-        let roots = steam_roots_with(Some(home), None);
+        let roots = unix_steam_roots_with(Some(home), None);
         assert_eq!(find_dota2_dir_in(roots), Some(expected));
     }
 
@@ -227,7 +227,7 @@ mod tests {
         let xdg = tmp.path().join("xdg_data");
         let expected = make_fake_dota(&xdg.join("Steam/steamapps/common/dota 2 beta"));
 
-        let roots = steam_roots_with(Some(home), Some(xdg.to_string_lossy().into_owned()));
+        let roots = unix_steam_roots_with(Some(home), Some(xdg.to_string_lossy().into_owned()));
         assert_eq!(find_dota2_dir_in(roots), Some(expected));
     }
 

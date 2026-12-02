@@ -1,68 +1,63 @@
 $ErrorActionPreference = "Stop"
 
 $projectRoot = $PSScriptRoot
-$venv = Join-Path $projectRoot ".venv"
-$python = Join-Path $venv "Scripts\python.exe"
-$buildDir = Join-Path $projectRoot "build"
 $distDir = Join-Path $projectRoot "dist"
 $releaseDir = Join-Path $projectRoot "Release"
-$specDir = Join-Path $buildDir "specs"
 $appName = "Dota 2 Mod Updater"
+$distAppDir = Join-Path $distDir $appName
+$manifestPath = Join-Path $projectRoot "Cargo.toml"
 
-if (-not (Test-Path -LiteralPath $python)) {
-    if (Get-Command py -ErrorAction SilentlyContinue) {
-        & py -3 -m venv $venv
-    } elseif (Get-Command python -ErrorAction SilentlyContinue) {
-        & python -m venv $venv
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+    if (Test-Path -LiteralPath (Join-Path $cargoBin "cargo.exe")) {
+        $env:PATH = "$cargoBin;$env:PATH"
     } else {
-        throw "Python 3.11 or newer was not found."
-    }
-    if ($LASTEXITCODE -ne 0) {
-        throw "Creating the build environment failed (exit code $LASTEXITCODE)."
+        throw "Rust toolchain (cargo) was not found. Install Rust from https://rustup.rs/."
     }
 }
 
-if (-not (Test-Path -LiteralPath $python)) {
-    throw "The Python virtual environment was not created: $python"
+# Ensure MinGW binutils (dlltool, gcc, windres) are on PATH when using the GNU Rust toolchain.
+if (-not (Get-Command dlltool.exe -ErrorAction SilentlyContinue)) {
+    $mingwCandidates = @(
+        "D:\winlibs-*\mingw64\bin",
+        "C:\msys64\mingw64\bin",
+        "C:\mingw64\bin",
+        (Join-Path $env:LOCALAPPDATA "Programs\winlibs*\mingw64\bin")
+    )
+    foreach ($pattern in $mingwCandidates) {
+        $found = Get-ChildItem -Path $pattern -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found -and (Test-Path -LiteralPath (Join-Path $found.FullName "dlltool.exe"))) {
+            $env:PATH = "$($found.FullName);$env:PATH"
+            break
+        }
+    }
 }
 
-& $python -m pip install --upgrade pip
-if ($LASTEXITCODE -ne 0) { throw "Upgrading pip failed (exit code $LASTEXITCODE)." }
+Write-Host "==> Running Rust tests..."
+& cargo test --manifest-path $manifestPath
+if ($LASTEXITCODE -ne 0) {
+    throw "Rust unit tests failed (exit code $LASTEXITCODE)."
+}
 
-$projectSpec = $projectRoot + "[build]"
-& $python -m pip install -e $projectSpec
-if ($LASTEXITCODE -ne 0) { throw "Installing build dependencies failed (exit code $LASTEXITCODE)." }
+Write-Host "==> Building native Rust release binary..."
+& cargo build --release --manifest-path $manifestPath
+if ($LASTEXITCODE -ne 0) {
+    throw "Building release binary failed (exit code $LASTEXITCODE)."
+}
 
-& $python -m unittest discover -s (Join-Path $projectRoot "tests") -v
-if ($LASTEXITCODE -ne 0) { throw "The test suite failed (exit code $LASTEXITCODE)." }
+$builtExe = Join-Path $projectRoot "target\release\dota2-mod-updater.exe"
+if (-not (Test-Path -LiteralPath $builtExe)) {
+    throw "Expected compiled executable was not found: $builtExe"
+}
 
-$commonArgs = @(
-    "-m", "PyInstaller",
-    "--noconfirm",
-    "--clean",
-    "--windowed",
-    "--specpath", $specDir,
-    "--paths", (Join-Path $projectRoot "src"),
-    "--name", $appName
-)
-$entryPoint = Join-Path $projectRoot "run_dota2_mod_updater.py"
+New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+New-Item -ItemType Directory -Force -Path $distAppDir | Out-Null
 
-$oneDirArgs = $commonArgs + @(
-    "--onedir",
-    "--distpath", $distDir,
-    "--workpath", (Join-Path $buildDir ($appName + "-onedir")),
-    $entryPoint
-)
-& $python @oneDirArgs
-if ($LASTEXITCODE -ne 0) { throw "Building the folder-based app failed (exit code $LASTEXITCODE)." }
-Write-Host "Built folder-based app: $distDir\$appName\$appName.exe"
+$releaseExe = Join-Path $releaseDir "$appName.exe"
+$distExe = Join-Path $distAppDir "$appName.exe"
 
-$oneFileArgs = $commonArgs + @(
-    "--onefile",
-    "--distpath", $releaseDir,
-    "--workpath", (Join-Path $buildDir ($appName + "-onefile")),
-    $entryPoint
-)
-& $python @oneFileArgs
-if ($LASTEXITCODE -ne 0) { throw "Building the standalone executable failed (exit code $LASTEXITCODE)." }
-Write-Host "Built standalone executable: $releaseDir\$appName.exe"
+Copy-Item -LiteralPath $builtExe -Destination $releaseExe -Force
+Copy-Item -LiteralPath $builtExe -Destination $distExe -Force
+
+Write-Host "Built standalone executable: $releaseExe"
+Write-Host "Built folder-based app: $distExe"

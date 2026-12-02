@@ -7,7 +7,25 @@ mod ui;
 mod updater;
 mod vpk;
 
+use std::sync::Arc;
+
 use eframe::egui;
+
+const UPDATER_ICON_RGBA: &[u8] = include_bytes!("../../assets/dota2-mod-updater-64.rgba");
+const FIXER_ICON_RGBA: &[u8] = include_bytes!("../../assets/dota2-fix-matchmaking-64.rgba");
+
+fn load_icon(fix_mode: bool) -> Arc<egui::IconData> {
+    let bytes = if fix_mode {
+        FIXER_ICON_RGBA
+    } else {
+        UPDATER_ICON_RGBA
+    };
+    Arc::new(egui::IconData {
+        rgba: bytes.to_vec(),
+        width: 64,
+        height: 64,
+    })
+}
 
 fn main() -> eframe::Result<()> {
     let fix_mode = std::env::args().any(|a| a == "--fix-matchmaking");
@@ -21,6 +39,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
+            .with_icon(load_icon(fix_mode))
             .with_inner_size(size)
             .with_min_inner_size(size)
             .with_max_inner_size(size)

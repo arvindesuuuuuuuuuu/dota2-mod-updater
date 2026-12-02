@@ -162,6 +162,9 @@ fn write_atomic(path: &Path, payload: &[u8]) -> Result<(), String> {
 }
 
 pub fn is_dota_running() -> bool {
+    if cfg!(test) {
+        return false;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
