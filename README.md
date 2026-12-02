@@ -18,6 +18,24 @@ Zero third-party runtime dependencies — runs purely on Python `3.11+` and Tkin
 
 ## Linux / Ubuntu Quick Start
 
+### Option 1: Install from GitHub Releases (`.deb` or `.tar.gz`)
+
+- **Debian / Ubuntu (`.deb`):** installs `dota2-mod-updater`, `dota2-fix-matchmaking`, and app-menu shortcuts automatically:
+
+```bash
+sudo apt install ./dota2-mod-updater_1.2.0_all.deb
+```
+
+- **Portable standalone binary (`.tar.gz`, no Python install required):**
+
+```bash
+tar -xzf dota2-mod-updater-v1.2.0-linux-x86_64.tar.gz
+cd dota2-mod-updater-v1.2.0-linux-x86_64
+./install.sh
+```
+
+### Option 2: Run from source & install Desktop shortcuts
+
 Install Python `3.11+` and Tkinter, clone the repo, and run the desktop shortcut installer:
 
 ```bash
@@ -44,6 +62,14 @@ Or run directly from source without installing shortcuts:
 python3 run_dota2_mod_updater.py
 python3 run_dota2_mod_updater.py --fix-matchmaking
 ```
+
+### Build Linux release packages
+
+```bash
+./build_linux.sh
+```
+
+Outputs `dist/dota2-mod-updater_<version>_all.deb` and `dist/dota2-mod-updater-v<version>-linux-<arch>.tar.gz`.
 
 ---
 
@@ -124,6 +150,7 @@ dota2-mod-updater/
 │   ├── dota2-fix-matchmaking.svg
 │   └── dota2-mod-updater.svg
 ├── build.ps1
+├── build_linux.sh
 ├── install_linux.sh
 ├── pyproject.toml
 ├── README.md
