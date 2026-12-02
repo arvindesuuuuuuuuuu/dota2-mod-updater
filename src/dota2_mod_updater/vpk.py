@@ -67,6 +67,10 @@ def _read_cstring(stream: BinaryIO) -> str:
         value.extend(char)
 
 
+def _is_decoy_member(member: str) -> bool:
+    return '"' in member
+
+
 class VPKArchive:
     """Read Valve VPK v1/v2 archives, including multipart archives."""
 
@@ -138,7 +142,7 @@ class VPKArchive:
             prefix = self.path.stem
         return self.path.with_name(f"{prefix}_{archive_index:03d}.vpk")
 
-    def read(self, member: str) -> bytes:
+    def read(self, member: str, *, verify_crc: bool = True) -> bytes:
         key = normalize_member(member)
         try:
             entry = self.entries[key]
@@ -157,18 +161,26 @@ class VPKArchive:
         if len(payload) != entry.length:
             raise VPKError(f"Incomplete data for {key}")
         data = entry.preload + payload
-        if binascii.crc32(data) & 0xFFFFFFFF != entry.crc32:
+        if verify_crc and (binascii.crc32(data) & 0xFFFFFFFF) != entry.crc32:
             raise VPKError(f"CRC mismatch for {key}")
         return data
 
-    def extract_all(self, destination: str | Path) -> int:
+    def extract_all(
+        self,
+        destination: str | Path,
+        *,
+        verify_crc: bool = True,
+        skip_decoy_entries: bool = False,
+    ) -> int:
         root = Path(destination)
         root.mkdir(parents=True, exist_ok=True)
         count = 0
         for member in self.file_list:
+            if skip_decoy_entries and _is_decoy_member(member):
+                continue
             target = root.joinpath(*PurePosixPath(member).parts)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(self.read(member))
+            target.write_bytes(self.read(member, verify_crc=verify_crc))
             count += 1
         return count
 
@@ -181,39 +193,53 @@ def _tree_name(path: str) -> tuple[str, str, str]:
     return extension, directory, stem
 
 
-def build_vpk(files: Iterable[tuple[str, bytes]], output_path: str | Path) -> None:
-    """Create a deterministic single-file VPK v1 archive with embedded data."""
-    members: dict[str, bytes] = {}
-    for name, data in files:
-        members[normalize_member(name)] = bytes(data)
+_CHUNK_SIZE = 4 * 1024 * 1024
 
+
+def _file_crc32_and_size(path: Path) -> tuple[int, int]:
+    crc = 0
+    size = 0
+    with path.open("rb") as stream:
+        while chunk := stream.read(_CHUNK_SIZE):
+            crc = binascii.crc32(chunk, crc)
+            size += len(chunk)
+    return crc & 0xFFFFFFFF, size
+
+
+def _write_vpk_v1(
+    sources: dict[str, tuple[int, int, Path | bytes]],
+    output_path: str | Path,
+) -> int:
     grouped: dict[str, dict[str, list[tuple[str, str]]]] = {}
-    for path in sorted(members, key=str.casefold):
-        extension, directory, stem = _tree_name(path)
-        grouped.setdefault(extension, {}).setdefault(directory, []).append((stem, path))
+    for rel_path in sorted(sources, key=str.casefold):
+        extension, directory, stem = _tree_name(rel_path)
+        grouped.setdefault(extension, {}).setdefault(directory, []).append((stem, rel_path))
 
     tree = io.BytesIO()
-    data_section = io.BytesIO()
+    write_plan: list[Path | bytes] = []
+    offset = 0
     for extension in sorted(grouped, key=str.casefold):
         tree.write(extension.encode("utf-8") + b"\0")
         for directory in sorted(grouped[extension], key=str.casefold):
             tree.write(directory.encode("utf-8") + b"\0")
-            for stem, path in sorted(grouped[extension][directory], key=lambda item: item[0].casefold()):
-                payload = members[path]
-                offset = data_section.tell()
+            for stem, rel_path in sorted(grouped[extension][directory], key=lambda item: item[0].casefold()):
+                crc, size, payload_or_path = sources[rel_path]
+                if offset + size > 0xFFFFFFFF:
+                    raise VPKError("Embedded VPK v1 payload exceeds the 4 GiB offset limit")
                 tree.write(stem.encode("utf-8") + b"\0")
                 tree.write(
                     struct.pack(
                         "<IHHIIH",
-                        binascii.crc32(payload) & 0xFFFFFFFF,
+                        crc,
                         0,
                         EMBEDDED_ARCHIVE,
                         offset,
-                        len(payload),
+                        size,
                         0xFFFF,
                     )
                 )
-                data_section.write(payload)
+                offset += size
+                write_plan.append(payload_or_path)
             tree.write(b"\0")
         tree.write(b"\0")
     tree.write(b"\0")
@@ -226,18 +252,35 @@ def build_vpk(files: Iterable[tuple[str, bytes]], output_path: str | Path) -> No
         with temporary.open("wb") as stream:
             stream.write(struct.pack("<III", VPK_SIGNATURE, 1, len(tree_data)))
             stream.write(tree_data)
-            stream.write(data_section.getvalue())
+            for item in write_plan:
+                if isinstance(item, Path):
+                    with item.open("rb") as src:
+                        while chunk := src.read(_CHUNK_SIZE):
+                            stream.write(chunk)
+                else:
+                    stream.write(item)
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
+    return len(write_plan)
+
+
+def build_vpk(files: Iterable[tuple[str, bytes]], output_path: str | Path) -> None:
+    """Create a deterministic single-file VPK v1 archive with embedded data."""
+    sources: dict[str, tuple[int, int, Path | bytes]] = {}
+    for name, data in files:
+        payload = bytes(data)
+        sources[normalize_member(name)] = (binascii.crc32(payload) & 0xFFFFFFFF, len(payload), payload)
+    _write_vpk_v1(sources, output_path)
 
 
 def build_vpk_from_directory(source: str | Path, output_path: str | Path) -> int:
+    """Stream files from source directory into a single-file VPK v1 archive."""
     root = Path(source)
-    files = []
+    sources: dict[str, tuple[int, int, Path | bytes]] = {}
     for path in sorted(root.rglob("*")):
         if path.is_file():
-            files.append((path.relative_to(root).as_posix(), path.read_bytes()))
-    build_vpk(files, output_path)
-    return len(files)
+            crc, size = _file_crc32_and_size(path)
+            sources[normalize_member(path.relative_to(root).as_posix())] = (crc, size, path)
+    return _write_vpk_v1(sources, output_path)
 

@@ -21,4 +21,4 @@ from dota2_mod_updater.gui import main  # noqa: E402
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

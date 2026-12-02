@@ -40,41 +40,56 @@ def _registry_steam_roots() -> list[Path]:
 
 def _steam_roots() -> list[Path]:
     roots: list[Path] = []
-    roots.extend(_registry_steam_roots())
-    roots.extend(
-        [
-            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Steam",
-            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Steam",
-        ]
-    )
-    roots.extend(Path(f"{drive}:/{name}") for drive in "CDEFGH" for name in ("Steam", "SteamLibrary"))
-    roots.extend(Path(f"{drive}:/Games/{name}") for drive in "CDEFGH" for name in ("Steam", "SteamLibrary"))
-
-    if sys.platform != "win32":
-        home = Path.home()
+    if sys.platform == "win32":
+        roots.extend(_registry_steam_roots())
         roots.extend(
             [
-                home / ".steam" / "steam",
-                home / ".local" / "share" / "Steam",
-                home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+                Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Steam",
+                Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Steam",
             ]
         )
+        roots.extend(Path(f"{drive}:/{name}") for drive in "CDEFGH" for name in ("Steam", "SteamLibrary"))
+        roots.extend(Path(f"{drive}:/Games/{name}") for drive in "CDEFGH" for name in ("Steam", "SteamLibrary"))
+        return roots
+
+    home = Path.home()
+    xdg_data_home = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data_home:
+        roots.append(Path(xdg_data_home) / "Steam")
+
+    roots.extend(
+        [
+            home / ".steam" / "steam",
+            home / ".steam" / "debian-installation",
+            home / ".steam" / "root",
+            home / ".local" / "share" / "Steam",
+            home / "snap" / "steam" / "common" / ".local" / "share" / "Steam",
+            home / "snap" / "steam" / "common" / ".steam" / "steam",
+            home / "snap" / "steam" / "common" / ".steam" / "debian-installation",
+            home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+            home / ".var" / "app" / "com.valvesoftware.Steam" / ".steam" / "steam",
+        ]
+    )
     return roots
 
 
 def _library_folders(steam_root: Path) -> list[Path]:
     """Return Steam library roots declared in libraryfolders.vdf."""
     result = [steam_root]
-    config = steam_root / "steamapps" / "libraryfolders.vdf"
-    try:
-        text = config.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return result
+    configs = (
+        steam_root / "steamapps" / "libraryfolders.vdf",
+        steam_root / "config" / "libraryfolders.vdf",
+    )
+    for config in configs:
+        try:
+            text = config.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
 
-    for value in re.findall(r'"path"\s+"([^"]+)"', text):
-        candidate = Path(value.replace(r"\\", "\\"))
-        if candidate not in result:
-            result.append(candidate)
+        for value in re.findall(r'"path"\s+"([^"]+)"', text):
+            candidate = Path(value.replace(r"\\", "\\"))
+            if candidate not in result:
+                result.append(candidate)
     return result
 
 
@@ -89,11 +104,18 @@ def find_signatures_path(dota_directory: str | Path) -> Path:
     root = Path(dota_directory)
     win64 = root / WIN64_SIGNATURES_REL
     linux64 = root / LINUX_SIGNATURES_REL
+    if sys.platform.startswith("linux"):
+        if linux64.is_file():
+            return linux64
+        if win64.is_file():
+            return win64
+        if (root / "game" / "bin" / "linuxsteamrt64").is_dir():
+            return linux64
+        return win64
+
     if win64.is_file():
         return win64
     if linux64.is_file():
-        return linux64
-    if sys.platform.startswith("linux") and (root / "game" / "bin" / "linuxsteamrt64").is_dir():
         return linux64
     return win64
 
@@ -104,7 +126,7 @@ def find_dota2_dir() -> Path | None:
     for steam_root in _steam_roots():
         for library in _library_folders(steam_root):
             candidate = library / "steamapps" / "common" / "dota 2 beta"
-            normalized = Path(os.path.normcase(os.path.abspath(candidate)))
+            normalized = Path(os.path.normcase(os.path.realpath(candidate)))
             if normalized in seen:
                 continue
             seen.add(normalized)

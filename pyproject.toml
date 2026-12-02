@@ -15,6 +15,7 @@ build = ["pyinstaller>=6.0"]
 
 [project.gui-scripts]
 dota2-mod-updater = "dota2_mod_updater.gui:main"
+dota2-fix-matchmaking = "dota2_mod_updater.gui:main_fix_matchmaking"
 
 [tool.setuptools.packages.find]
 where = ["src"]

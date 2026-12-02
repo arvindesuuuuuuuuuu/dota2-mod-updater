@@ -168,13 +168,16 @@ def is_dota_running() -> bool:
             )
             return "dota2.exe" in proc.stdout.lower()
 
-        proc = subprocess.run(
-            ["pgrep", "-x", "dota2"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        return proc.returncode == 0 and bool(proc.stdout.strip())
+        for name in ("dota2", "dota2.exe"):
+            proc = subprocess.run(
+                ["pgrep", "-x", name],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode == 0 and bool(proc.stdout.strip()):
+                return True
+        return False
     except (OSError, subprocess.SubprocessError):
         return False
 

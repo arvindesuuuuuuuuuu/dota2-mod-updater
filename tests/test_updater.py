@@ -64,6 +64,36 @@ class UpdaterTests(unittest.TestCase):
             self.assertEqual(updated.read("materials/custom.vmat_c"), b"preserved")
             self.assertIn(b"custom_name", updated.read(ITEMS_GAME))
 
+    def test_update_handles_spoofed_crc_and_decoy_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            dota = root / "dota 2 beta"
+            original = dota / "game" / "dota" / "pak01_dir.vpk"
+            original.parent.mkdir(parents=True)
+            build_vpk([(ITEMS_GAME, OFFICIAL.encode())], original)
+
+            mod = root / "obfuscated.vpk"
+            build_vpk(
+                [
+                    ('"', b"trap"),
+                    ('8213/heroes/omniknight/head.vmesh_c"', b""),
+                    (ITEMS_GAME, MODDED.encode()),
+                    ("materials/custom.vmat_c", b"preserved"),
+                ],
+                mod,
+            )
+            raw = bytearray(mod.read_bytes())
+            # Flip a CRC byte in the custom.vmat_c entry to simulate spoofed CRCs
+            idx = raw.index(b"custom\x00") + len(b"custom\x00")
+            raw[idx] ^= 0xFF
+            mod.write_bytes(bytes(raw))
+
+            result = update_mod_vpk(dota, mod, create_backup=False, install_mod=False)
+            self.assertEqual(result.files_written, 2)
+            updated = VPKArchive(mod)
+            self.assertEqual(updated.file_list, ["materials/custom.vmat_c", ITEMS_GAME])
+            self.assertIn(b"custom_name", updated.read(ITEMS_GAME))
+
 
 if __name__ == "__main__":
     unittest.main()

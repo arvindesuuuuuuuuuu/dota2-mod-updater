@@ -1,21 +1,32 @@
 from __future__ import annotations
 
+import argparse
 import queue
 import re
+import sys
 import threading
 import traceback
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from typing import Callable
 
-from .matchmaking import DEFAULT_MOD_FOLDER, fix_matchmaking, is_dota_running
+from .matchmaking import (
+    DEFAULT_MOD_FOLDER,
+    detect_mod_folder,
+    fix_matchmaking,
+    inspect_matchmaking_state,
+    is_dota_running,
+    restore_vanilla_matchmaking,
+)
 from .paths import find_dota2_dir, is_dota_directory
 from .updater import UpdateResult, update_mod_vpk
 from .vpk import VPKError, resolve_vpk_directory_path
 
 
 # -----------------------------------------------------------------------------
-# REFINED MODERN DARK THEME COLOR PALETTE
+# DARK THEME PALETTE
 # -----------------------------------------------------------------------------
 BG = "#0F111A"
 SURFACE = "#161926"
@@ -24,16 +35,21 @@ FIELD_BG = "#10121D"
 CONSOLE_BG = "#0B0C14"
 
 BORDER = "#2A2E45"
-BORDER_FOCUS = "#4F5885"
+BORDER_FOCUS = "#5B6AD0"
 
 TEXT = "#F1F5F9"
 TEXT_MUTED = "#94A3B8"
-FAINT = "#475569"
+TEXT_DISABLED = "#64748B"
 
 ACCENT = "#E11D48"
 ACCENT_HOVER = "#F43F5E"
+ACCENT_DISABLED = "#281D2B"
+
 BLUE = "#2563EB"
 BLUE_HOVER = "#3B82F6"
+
+SECONDARY_BG = "#22273D"
+SECONDARY_HOVER = "#2E3552"
 
 SUCCESS = "#10B981"
 SUCCESS_BG = "#064E3B"
@@ -44,11 +60,121 @@ WARNING_BG = "#451A03"
 ERROR = "#EF4444"
 ERROR_BG = "#451212"
 
+WORKING = "#38BDF8"
+WORKING_BG = "#0F2942"
+
 PROGRESS_BG = "#0B0C14"
 
 
+def _pick_font(root: tk.Tk, candidates: tuple[str, ...], fallback: str) -> str:
+    """Return the first installed font family from candidates."""
+    try:
+        available = {name.lower(): name for name in tkfont.families(root)}
+    except tk.TclError:
+        return fallback
+
+    for candidate in candidates:
+        match = available.get(candidate.lower())
+        if match:
+            return match
+    return fallback
+
+
+def _bind_hover(
+    widget: tk.Widget,
+    *,
+    normal_bg: str,
+    hover_bg: str,
+    is_enabled: Callable[[], bool] | None = None,
+) -> None:
+    def on_enter(_event: tk.Event[tk.Misc]) -> None:
+        if is_enabled is None or is_enabled():
+            widget.configure(bg=hover_bg)
+
+    def on_leave(_event: tk.Event[tk.Misc]) -> None:
+        if is_enabled is None or is_enabled():
+            widget.configure(bg=normal_bg)
+
+    widget.bind("<Enter>", on_enter)
+    widget.bind("<Leave>", on_leave)
+
+
+def _create_button(
+    parent: tk.Widget,
+    *,
+    ui_font: str,
+    text: str,
+    command: Callable[[], None],
+    bg: str,
+    hover_bg: str,
+    fg: str = TEXT,
+    padx: int = 14,
+    pady: int = 7,
+    font_size: int = 9,
+    bold: bool = True,
+    width: int | None = None,
+    hover_guard: Callable[[], bool] | None = None,
+) -> tk.Button:
+    weight = "bold" if bold else "normal"
+    kwargs: dict[str, object] = {
+        "text": text,
+        "command": command,
+        "bg": bg,
+        "fg": fg,
+        "activebackground": hover_bg,
+        "activeforeground": fg,
+        "disabledforeground": TEXT_DISABLED,
+        "relief": "flat",
+        "bd": 0,
+        "highlightthickness": 0,
+        "padx": padx,
+        "pady": pady,
+        "cursor": "hand2",
+        "font": (ui_font, font_size, weight),
+    }
+    if width is not None:
+        kwargs["width"] = width
+
+    button = tk.Button(parent, **kwargs)
+    _bind_hover(button, normal_bg=bg, hover_bg=hover_bg, is_enabled=hover_guard)
+    return button
+
+
+def _pick_app_fonts(root: tk.Tk) -> tuple[str, str]:
+    ui_font = _pick_font(
+        root,
+        ("Segoe UI", "Ubuntu", "Inter", "Noto Sans", "DejaVu Sans"),
+        "TkDefaultFont",
+    )
+    mono_font = _pick_font(
+        root,
+        ("Consolas", "Ubuntu Mono", "JetBrains Mono", "DejaVu Sans Mono"),
+        "TkFixedFont",
+    )
+    return ui_font, mono_font
+
+
+def _apply_notice_style(
+    notice: tk.Frame,
+    icon_label: tk.Label,
+    status_label: tk.Label,
+    message: str,
+    kind: str,
+) -> None:
+    colors = {
+        "ready": (SUCCESS_BG, SUCCESS, "✓"),
+        "warning": (WARNING_BG, WARNING, "!"),
+        "error": (ERROR_BG, ERROR, "×"),
+        "working": (WORKING_BG, WORKING, "↻"),
+    }
+    background, foreground, icon = colors[kind]
+    notice.configure(bg=background)
+    icon_label.configure(text=icon, bg=background, fg=foreground)
+    status_label.configure(text=message, bg=background, fg=foreground)
+
+
 class App:
-    """Enhanced modern desktop UI for the Dota 2 VPK update workflow."""
+    """Desktop UI for the Dota 2 VPK update workflow."""
 
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -61,23 +187,36 @@ class App:
         self.repair_matchmaking = tk.BooleanVar(value=False)
 
         self.is_working = False
+        self._update_enabled = False
+
+        self.ui_font = _pick_font(
+            root,
+            ("Segoe UI", "Ubuntu", "Inter", "Noto Sans", "DejaVu Sans"),
+            "TkDefaultFont",
+        )
+        self.mono_font = _pick_font(
+            root,
+            ("Consolas", "Ubuntu Mono", "JetBrains Mono", "DejaVu Sans Mono"),
+            "TkFixedFont",
+        )
 
         root.title("Dota 2 Mod Updater")
-        root.geometry("780x680")
-        root.minsize(780, 680)
-        root.maxsize(780, 680)
+        root.geometry("640x520")
+        root.minsize(640, 520)
+        root.maxsize(640, 520)
         root.resizable(False, False)
         root.configure(bg=BG)
 
         self._configure_styles()
         self._build()
+        self._bind_traces()
         self._auto_detect()
         self._refresh_selection_state()
 
         root.after(100, self._drain_events)
 
     # ------------------------------------------------------------------
-    # Styling
+    # Styling & Helpers
     # ------------------------------------------------------------------
     def _configure_styles(self) -> None:
         style = ttk.Style(self.root)
@@ -93,11 +232,72 @@ class App:
             thickness=8,
         )
 
+        style.configure(
+            "Dark.Vertical.TScrollbar",
+            gripcount=0,
+            background=BORDER,
+            darkcolor=BORDER,
+            lightcolor=BORDER,
+            troughcolor=CONSOLE_BG,
+            bordercolor=CONSOLE_BG,
+            arrowcolor=TEXT_MUTED,
+            arrowsize=12,
+        )
+        style.map(
+            "Dark.Vertical.TScrollbar",
+            background=[("active", BORDER_FOCUS), ("pressed", BORDER_FOCUS)],
+            arrowcolor=[("active", TEXT)],
+        )
+
+    def _make_button(
+        self,
+        parent: tk.Widget,
+        *,
+        text: str,
+        command: Callable[[], None],
+        bg: str,
+        hover_bg: str,
+        fg: str = TEXT,
+        padx: int = 14,
+        pady: int = 7,
+        font_size: int = 9,
+        bold: bool = True,
+        width: int | None = None,
+        hover_guard: Callable[[], bool] | None = None,
+    ) -> tk.Button:
+        weight = "bold" if bold else "normal"
+        kwargs: dict[str, object] = {
+            "text": text,
+            "command": command,
+            "bg": bg,
+            "fg": fg,
+            "activebackground": hover_bg,
+            "activeforeground": fg,
+            "disabledforeground": TEXT_DISABLED,
+            "relief": "flat",
+            "bd": 0,
+            "highlightthickness": 0,
+            "padx": padx,
+            "pady": pady,
+            "cursor": "hand2",
+            "font": (self.ui_font, font_size, weight),
+        }
+        if width is not None:
+            kwargs["width"] = width
+
+        button = tk.Button(parent, **kwargs)
+        _bind_hover(button, normal_bg=bg, hover_bg=hover_bg, is_enabled=hover_guard)
+        return button
+
+    def _bind_traces(self) -> None:
+        self.dota_dir.trace_add("write", lambda *_: self._refresh_selection_state())
+        self.mod_vpk.trace_add("write", lambda *_: self._refresh_selection_state())
+
     # ------------------------------------------------------------------
     # Layout Construction
     # ------------------------------------------------------------------
     def _build(self) -> None:
-        container = tk.Frame(self.root, bg=BG, padx=20, pady=20)
+        container = tk.Frame(self.root, bg=BG, padx=14, pady=12)
         container.pack(fill="both", expand=True)
 
         self._build_header(container)
@@ -107,7 +307,7 @@ class App:
 
     def _build_header(self, parent: tk.Widget) -> None:
         header = tk.Frame(parent, bg=BG)
-        header.pack(fill="x", pady=(0, 16))
+        header.pack(fill="x", pady=(0, 10))
 
         title_area = tk.Frame(header, bg=BG)
         title_area.pack(side="left")
@@ -117,64 +317,52 @@ class App:
             text="Dota 2 Mod Updater",
             bg=BG,
             fg=TEXT,
-            font=("Segoe UI", 16, "bold"),
+            font=(self.ui_font, 13, "bold"),
         ).pack(anchor="w")
 
         tk.Label(
             title_area,
-            text="Update custom VPK archives against current Dota 2 game files.",
+            text="Update custom VPK mods to match your Dota 2 files.",
             bg=BG,
             fg=TEXT_MUTED,
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", pady=(2, 0))
+            font=(self.ui_font, 8),
+        ).pack(anchor="w")
+
+        tk.Label(
+            header,
+            text="LOCAL",
+            bg=SUCCESS_BG,
+            fg=SUCCESS,
+            padx=7,
+            pady=2,
+            font=(self.ui_font, 7, "bold"),
+        ).pack(side="right", anchor="n", pady=(2, 0))
 
     def _build_source_card(self, parent: tk.Widget) -> None:
         card = tk.Frame(
             parent,
             bg=SURFACE_CARD,
-            padx=18,
-            pady=16,
+            padx=12,
+            pady=10,
             highlightbackground=BORDER,
             highlightthickness=1,
         )
         card.pack(fill="x")
 
-        header = tk.Frame(card, bg=SURFACE_CARD)
-        header.pack(fill="x", pady=(0, 12))
-
-        tk.Label(
-            header,
-            text="Source Directories",
-            bg=SURFACE_CARD,
-            fg=TEXT,
-            font=("Segoe UI", 10, "bold"),
-        ).pack(side="left")
-
-        tk.Label(
-            header,
-            text="LOCAL ENVIROMENT",
-            bg=SUCCESS_BG,
-            fg=SUCCESS,
-            padx=8,
-            pady=2,
-            font=("Segoe UI", 7, "bold"),
-        ).pack(side="right")
-
         self.dota_entry = self._path_row(
             card,
-            label="Dota 2 Installation Directory",
+            label="Dota 2 Folder",
             variable=self.dota_dir,
-            button_text="Browse",
             command=self._browse_dota,
+            extra_button=("Detect", self._redetect_dota),
         )
 
         self.mod_entry = self._path_row(
             card,
-            label="Target Mod VPK Archive",
+            label="Mod VPK File",
             variable=self.mod_vpk,
-            button_text="Browse",
             command=self._browse_vpk,
-            top_pad=12,
+            top_pad=8,
         )
 
     def _path_row(
@@ -183,9 +371,9 @@ class App:
         *,
         label: str,
         variable: tk.StringVar,
-        button_text: str,
-        command,
+        command: Callable[[], None],
         top_pad: int = 0,
+        extra_button: tuple[str, Callable[[], None]] | None = None,
     ) -> tk.Entry:
         wrapper = tk.Frame(parent, bg=SURFACE_CARD)
         wrapper.pack(fill="x", pady=(top_pad, 0))
@@ -195,8 +383,8 @@ class App:
             text=label,
             bg=SURFACE_CARD,
             fg=TEXT_MUTED,
-            font=("Segoe UI", 8, "bold"),
-        ).pack(anchor="w", pady=(0, 4))
+            font=(self.ui_font, 8, "bold"),
+        ).pack(anchor="w", pady=(0, 3))
 
         row = tk.Frame(wrapper, bg=SURFACE_CARD)
         row.pack(fill="x")
@@ -217,108 +405,118 @@ class App:
             insertbackground=TEXT,
             disabledbackground=FIELD_BG,
             disabledforeground=TEXT_MUTED,
+            selectbackground=BLUE,
+            selectforeground=TEXT,
             relief="flat",
             bd=0,
-            font=("Consolas", 9),
+            highlightthickness=0,
+            font=(self.mono_font, 8),
         )
-        entry.pack(fill="x", padx=10, pady=7)
+        entry.pack(fill="x", padx=8, pady=6)
 
-        btn = tk.Button(
+        if extra_button is not None:
+            extra_text, extra_cmd = extra_button
+            detect_btn = self._make_button(
+                row,
+                text=extra_text,
+                command=extra_cmd,
+                bg=SECONDARY_BG,
+                hover_bg=SECONDARY_HOVER,
+                padx=10,
+                pady=5,
+                font_size=8,
+            )
+            detect_btn.pack(side="left", padx=(6, 0))
+
+        browse_btn = self._make_button(
             row,
-            text=button_text,
+            text="Browse",
             command=command,
             bg=BLUE,
-            fg=TEXT,
-            activebackground=BLUE_HOVER,
-            activeforeground=TEXT,
-            relief="flat",
-            bd=0,
-            width=10,
-            pady=6,
-            cursor="hand2",
-            font=("Segoe UI", 8, "bold"),
+            hover_bg=BLUE_HOVER,
+            padx=12,
+            pady=5,
+            font_size=8,
         )
-        btn.pack(side="left", padx=(8, 0))
+        browse_btn.pack(side="left", padx=(6, 0))
 
-        # Focus state bindings for field
-        entry.bind("<FocusIn>", lambda e: field_shell.configure(highlightbackground=BORDER_FOCUS))
-        entry.bind("<FocusOut>", lambda e: field_shell.configure(highlightbackground=BORDER))
+        entry.bind("<FocusIn>", lambda _e: field_shell.configure(highlightbackground=BORDER_FOCUS))
+        entry.bind("<FocusOut>", lambda _e: field_shell.configure(highlightbackground=BORDER))
 
         return entry
 
     def _build_action_area(self, parent: tk.Widget) -> None:
         section = tk.Frame(parent, bg=BG)
-        section.pack(fill="x", pady=(14, 0))
+        section.pack(fill="x", pady=(10, 0))
+        section.columnconfigure(0, weight=1)
+        section.columnconfigure(1, minsize=210)
 
         left = tk.Frame(
             section,
             bg=SURFACE_CARD,
-            padx=16,
-            pady=14,
+            padx=12,
+            pady=10,
             highlightbackground=BORDER,
             highlightthickness=1,
         )
-        left.pack(side="left", fill="both", expand=True)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 
         right = tk.Frame(
             section,
             bg=SURFACE_CARD,
-            width=230,
-            padx=16,
-            pady=14,
+            padx=12,
+            pady=10,
             highlightbackground=BORDER,
             highlightthickness=1,
         )
-        right.pack(side="right", fill="y", padx=(12, 0))
-        right.pack_propagate(False)
+        right.grid(row=0, column=1, sticky="nsew")
 
-        # Status Frame
+        # Status & Progress
         tk.Label(
             left,
-            text="Execution Status",
+            text="Status",
             bg=SURFACE_CARD,
             fg=TEXT,
-            font=("Segoe UI", 10, "bold"),
+            font=(self.ui_font, 9, "bold"),
         ).pack(anchor="w")
 
         self.notice = tk.Frame(
             left,
             bg=WARNING_BG,
             padx=10,
-            pady=8,
+            pady=7,
         )
-        self.notice.pack(fill="x", pady=(10, 12))
+        self.notice.pack(fill="x", pady=(7, 10))
 
         self.notice_icon = tk.Label(
             self.notice,
             text="!",
             bg=WARNING_BG,
             fg=WARNING,
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font, 9, "bold"),
         )
-        self.notice_icon.pack(side="left", padx=(0, 8))
+        self.notice_icon.pack(side="left", padx=(0, 6))
 
         self.status = tk.Label(
             self.notice,
-            text="Checking Dota 2 installation path...",
+            text="Checking Dota 2 folder...",
             bg=WARNING_BG,
             fg=WARNING,
             anchor="w",
             justify="left",
-            font=("Segoe UI", 8, "bold"),
+            font=(self.ui_font, 8, "bold"),
         )
         self.status.pack(side="left", fill="x", expand=True)
 
-        # Progress
         progress_meta = tk.Frame(left, bg=SURFACE_CARD)
-        progress_meta.pack(fill="x", pady=(0, 6))
+        progress_meta.pack(fill="x", pady=(0, 4))
 
         tk.Label(
             progress_meta,
-            text="Operation Progress",
+            text="Progress",
             bg=SURFACE_CARD,
             fg=TEXT_MUTED,
-            font=("Segoe UI", 8, "bold"),
+            font=(self.ui_font, 8, "bold"),
         ).pack(side="left")
 
         self.progress_text = tk.Label(
@@ -326,7 +524,7 @@ class App:
             text="0 / 5",
             bg=SURFACE_CARD,
             fg=TEXT_MUTED,
-            font=("Consolas", 8, "bold"),
+            font=(self.mono_font, 8, "bold"),
         )
         self.progress_text.pack(side="right")
 
@@ -339,54 +537,51 @@ class App:
         )
         self.progress.pack(fill="x")
 
-        # Options Control
+        # Options & Primary Action
         tk.Label(
             right,
-            text="Configuration",
+            text="Options",
             bg=SURFACE_CARD,
             fg=TEXT,
-            font=("Segoe UI", 10, "bold"),
+            font=(self.ui_font, 9, "bold"),
         ).pack(anchor="w")
 
         self.backup_check = self._option_check(
             right,
-            text="Create backup (.bak)",
+            text="Backup (.bak)",
             variable=self.backup,
         )
-        self.backup_check.pack(anchor="w", pady=(10, 2))
+        self.backup_check.pack(anchor="w", pady=(6, 1))
 
         self.install_check = self._option_check(
             right,
-            text="Auto-install to Dota 2",
+            text="Install to Dota 2",
             variable=self.install_mod,
         )
-        self.install_check.pack(anchor="w", pady=2)
+        self.install_check.pack(anchor="w", pady=1)
 
         self.matchmaking_check = self._option_check(
             right,
-            text="Fix Matchmaking",
+            text="Fix matchmaking",
             variable=self.repair_matchmaking,
         )
-        self.matchmaking_check.pack(anchor="w", pady=2)
+        self.matchmaking_check.pack(anchor="w", pady=1)
 
-        tk.Frame(right, bg=BORDER, height=1).pack(fill="x", pady=(8, 8))
+        tk.Frame(right, bg=BORDER, height=1).pack(fill="x", pady=(7, 8))
 
-        self.update_button = tk.Button(
+        self.update_button = self._make_button(
             right,
-            text="UPDATE VPK",
+            text="Update VPK",
             command=self._start_update,
             bg=ACCENT,
-            fg="white",
-            activebackground=ACCENT_HOVER,
-            activeforeground="white",
-            disabledforeground="#64748B",
-            relief="flat",
-            bd=0,
-            pady=9,
-            cursor="hand2",
-            font=("Segoe UI", 9, "bold"),
+            hover_bg=ACCENT_HOVER,
+            fg="#FFFFFF",
+            padx=12,
+            pady=7,
+            font_size=9,
+            hover_guard=lambda: self._update_enabled,
         )
-        self.update_button.pack(fill="x")
+        self.update_button.pack(fill="x", side="bottom")
 
     def _option_check(
         self,
@@ -400,65 +595,51 @@ class App:
             text=text,
             variable=variable,
             bg=SURFACE_CARD,
-            fg=TEXT_MUTED,
+            fg=TEXT,
             activebackground=SURFACE_CARD,
             activeforeground=TEXT,
             selectcolor=FIELD_BG,
             highlightthickness=0,
             bd=0,
+            padx=3,
+            pady=1,
             cursor="hand2",
-            font=("Segoe UI", 8),
+            font=(self.ui_font, 8),
         )
 
     def _build_console(self, parent: tk.Widget) -> None:
         card = tk.Frame(
             parent,
             bg=SURFACE_CARD,
-            padx=16,
-            pady=14,
+            padx=12,
+            pady=10,
             highlightbackground=BORDER,
             highlightthickness=1,
         )
-        card.pack(fill="both", expand=True, pady=(14, 0))
+        card.pack(fill="both", expand=True, pady=(10, 0))
 
         header = tk.Frame(card, bg=SURFACE_CARD)
-        header.pack(fill="x", pady=(0, 10))
-
-        title = tk.Frame(header, bg=SURFACE_CARD)
-        title.pack(side="left")
+        header.pack(fill="x", pady=(0, 6))
 
         tk.Label(
-            title,
-            text="Process Output",
+            header,
+            text="Log",
             bg=SURFACE_CARD,
             fg=TEXT,
-            font=("Segoe UI", 10, "bold"),
+            font=(self.ui_font, 9, "bold"),
         ).pack(side="left")
 
-        tk.Label(
-            title,
-            text="CONSOLE",
-            bg=SUCCESS_BG,
-            fg=SUCCESS,
-            padx=6,
-            pady=1,
-            font=("Segoe UI", 6, "bold"),
-        ).pack(side="left", padx=(8, 0))
-
-        tk.Button(
+        self._make_button(
             header,
-            text="Clear Log",
+            text="Clear",
             command=self._clear_log,
-            bg=SURFACE_CARD,
+            bg=SECONDARY_BG,
+            hover_bg=SECONDARY_HOVER,
             fg=TEXT_MUTED,
-            activebackground=SURFACE,
-            activeforeground=TEXT,
-            relief="flat",
-            bd=0,
             padx=8,
             pady=2,
-            cursor="hand2",
-            font=("Segoe UI", 8),
+            font_size=8,
+            bold=True,
         ).pack(side="right")
 
         console_shell = tk.Frame(
@@ -472,24 +653,25 @@ class App:
         self.log = tk.Text(
             console_shell,
             bg=CONSOLE_BG,
-            fg="#94A3B8",
-            insertbackground="white",
+            fg=TEXT_MUTED,
+            insertbackground=TEXT,
             selectbackground="#334155",
             relief="flat",
             bd=0,
+            highlightthickness=0,
             wrap="word",
-            font=("Consolas", 8),
-            padx=12,
-            pady=10,
+            height=6,
+            font=(self.mono_font, 8),
+            padx=10,
+            pady=8,
             state="disabled",
         )
 
-        scrollbar = tk.Scrollbar(
+        scrollbar = ttk.Scrollbar(
             console_shell,
+            orient="vertical",
             command=self.log.yview,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
+            style="Dark.Vertical.TScrollbar",
         )
 
         self.log.configure(yscrollcommand=scrollbar.set)
@@ -497,11 +679,34 @@ class App:
         scrollbar.pack(side="right", fill="y")
         self.log.pack(side="left", fill="both", expand=True)
 
-        self.log.tag_configure("muted", foreground="#64748B")
-        self.log.tag_configure("success", foreground="#10B981")
-        self.log.tag_configure("error", foreground="#EF4444")
+        self.log.tag_configure("muted", foreground=TEXT_DISABLED)
+        self.log.tag_configure("success", foreground=SUCCESS)
+        self.log.tag_configure("error", foreground=ERROR)
 
-        self._append_log("System initialized. Awaiting input target...", "muted")
+        self._append_log("Ready. Waiting for Dota 2 folder and VPK file...", "muted")
+
+    def _set_update_button_state(self, enabled: bool, text: str) -> None:
+        self._update_enabled = enabled
+        if enabled:
+            self.update_button.configure(
+                state="normal",
+                bg=ACCENT,
+                fg="#FFFFFF",
+                activebackground=ACCENT_HOVER,
+                activeforeground="#FFFFFF",
+                cursor="hand2",
+                text=text,
+            )
+        else:
+            self.update_button.configure(
+                state="disabled",
+                bg=ACCENT_DISABLED,
+                fg=TEXT_DISABLED,
+                activebackground=ACCENT_DISABLED,
+                activeforeground=TEXT_DISABLED,
+                cursor="arrow",
+                text=text,
+            )
 
     # ------------------------------------------------------------------
     # Updater Logic Handlers
@@ -511,13 +716,33 @@ class App:
 
         if detected:
             self.dota_dir.set(str(detected))
-            self._append_log(f"Auto-detected Dota 2 path: {detected}", "success")
+            self._append_log(f"Detected Dota 2 folder: {detected}", "success")
         else:
-            self._append_log("Dota 2 installation could not be automatically located.", "muted")
+            self._append_log("Could not auto-detect Dota 2 folder.", "muted")
+
+    def _redetect_dota(self) -> None:
+        if self.is_working:
+            return
+        detected = find_dota2_dir()
+        if detected:
+            self.dota_dir.set(str(detected))
+            self._append_log(f"Detected Dota 2 folder: {detected}", "success")
+        else:
+            self._append_log("Could not auto-detect Dota 2 folder.", "error")
+            messagebox.showinfo(
+                "Not Found",
+                "Could not find a Dota 2 folder automatically. Use Browse to select it.",
+                parent=self.root,
+            )
 
     def _browse_dota(self) -> None:
+        current = Path(self.dota_dir.get().strip()) if self.dota_dir.get().strip() else None
+        initial = str(current) if current and current.is_dir() else str(Path.home())
+
         selected = filedialog.askdirectory(
-            title="Select Dota 2 Directory"
+            title="Select Dota 2 Folder",
+            initialdir=initial,
+            parent=self.root,
         )
 
         if not selected:
@@ -525,88 +750,76 @@ class App:
 
         if not is_dota_directory(selected):
             messagebox.showerror(
-                "Invalid Directory",
+                "Invalid Folder",
                 "The selected folder does not contain game/dota/pak01_dir.vpk.",
                 parent=self.root,
             )
             return
 
         self.dota_dir.set(selected)
-        self._append_log(f"Set game directory: {selected}", "success")
-        self._refresh_selection_state()
+        self._append_log(f"Selected Dota 2 folder: {selected}", "success")
 
     def _browse_vpk(self) -> None:
+        current_mod = Path(self.mod_vpk.get().strip()) if self.mod_vpk.get().strip() else None
+        current_dota = Path(self.dota_dir.get().strip()) if self.dota_dir.get().strip() else None
+
+        if current_mod and current_mod.parent.is_dir():
+            initial = str(current_mod.parent)
+        elif current_dota and current_dota.is_dir():
+            initial = str(current_dota)
+        else:
+            initial = str(Path.home())
+
         selected = filedialog.askopenfilename(
-            title="Select Mod Archive",
+            title="Select Mod VPK File",
+            initialdir=initial,
             filetypes=(
                 ("Valve Package", "*.vpk"),
                 ("All Files", "*.*"),
             ),
+            parent=self.root,
         )
 
         if selected:
             try:
                 archive_path = resolve_vpk_directory_path(selected)
             except VPKError as exc:
-                messagebox.showerror("Invalid VPK Selection", str(exc), parent=self.root)
+                messagebox.showerror("Invalid VPK File", str(exc), parent=self.root)
                 return
 
             self.mod_vpk.set(str(archive_path))
             if archive_path != Path(selected):
                 self._append_log(
-                    f"Selected a numbered data part; using its directory archive: {archive_path}",
+                    f"Using directory index archive: {archive_path}",
                     "success",
                 )
             else:
-                self._append_log(f"Set target mod VPK: {archive_path}", "success")
-            self._refresh_selection_state()
+                self._append_log(f"Selected mod VPK: {archive_path}", "success")
 
     def _refresh_selection_state(self) -> None:
-        dota_ready = is_dota_directory(self.dota_dir.get())
-        mod_ready = Path(self.mod_vpk.get()).is_file()
-
         if self.is_working:
             return
 
+        dota_ready = is_dota_directory(self.dota_dir.get().strip())
+        mod_text = self.mod_vpk.get().strip()
+        mod_ready = bool(mod_text) and Path(mod_text).is_file()
+
         if dota_ready and mod_ready:
-            self.update_button.configure(
-                state="normal",
-                cursor="hand2",
-                text="UPDATE VPK",
-            )
-            self._set_notice(
-                "Ready to process VPK update.",
-                "ready",
-            )
-
+            self._set_update_button_state(True, "Update VPK")
+            self._set_notice("Ready to update VPK.", "ready")
         elif dota_ready:
-            self.update_button.configure(
-                state="disabled",
-                cursor="arrow",
-                text="UPDATE VPK",
-            )
-            self._set_notice(
-                "Dota 2 verified. Select target mod VPK to continue.",
-                "ready",
-            )
-
+            self._set_update_button_state(False, "Update VPK")
+            self._set_notice("Dota 2 found. Select a mod VPK file.", "ready")
         else:
-            self.update_button.configure(
-                state="disabled",
-                cursor="arrow",
-                text="UPDATE VPK",
-            )
-            self._set_notice(
-                "Select a valid Dota 2 installation path.",
-                "warning",
-            )
+            self._set_update_button_state(False, "Update VPK")
+            self._set_notice("Select a valid Dota 2 folder.", "warning")
 
     def _set_notice(self, message: str, kind: str) -> None:
         colors = {
             "ready": (SUCCESS_BG, SUCCESS, "✓"),
             "warning": (WARNING_BG, WARNING, "!"),
             "error": (ERROR_BG, ERROR, "×"),
-            "working": ("#0F2942", "#38BDF8", "↻"),
+            "working": (WORKING_BG, WORKING, "↻"),
         }
 
         background, foreground, icon = colors[kind]
@@ -639,15 +852,14 @@ class App:
         self.log.configure(state="disabled")
 
     def _start_update(self) -> None:
-        dota = Path(self.dota_dir.get())
-        mod = Path(self.mod_vpk.get())
+        dota = Path(self.dota_dir.get().strip())
+        mod = Path(self.mod_vpk.get().strip())
 
         if not is_dota_directory(dota) or not mod.is_file():
             self._refresh_selection_state()
-
             messagebox.showerror(
                 "Missing Files",
-                "Ensure valid paths are set for both Dota 2 and the mod archive.",
+                "Select a valid Dota 2 folder and mod VPK file.",
                 parent=self.root,
             )
             return
@@ -655,31 +867,30 @@ class App:
         if self.repair_matchmaking.get() and is_dota_running():
             messagebox.showerror(
                 "Close Dota 2",
-                "Close Dota 2 before updating the VPK and repairing matchmaking configuration.",
+                "Close Dota 2 before updating the VPK and fixing matchmaking.",
                 parent=self.root,
             )
             return
 
         backup_note = (
-            "A .bak backup file will be generated."
+            "A .bak backup file will be created."
             if self.backup.get()
             else "No backup file will be created."
         )
-
         install_note = (
-            "The modified archive will be installed directly into Dota 2."
+            "The updated archive will be installed to Dota 2."
             if self.install_mod.get()
-            else "The modified archive will not be auto-installed."
+            else "The updated archive will not be auto-installed."
         )
         matchmaking_note = (
-            "Matchmaking configuration will be repaired after the VPK update."
+            "Matchmaking files will be repaired after the update."
             if self.repair_matchmaking.get()
-            else "Matchmaking configuration will not be changed."
+            else "Matchmaking files will not be changed."
         )
 
         if not messagebox.askyesno(
-            "Confirm Update Process",
-            f"The selected archive will be rebuilt:\n\n"
+            "Confirm Update",
+            f"Rebuild this archive?\n\n"
             f"{mod}\n\n"
             f"{backup_note}\n"
             f"{install_note}\n"
@@ -691,21 +902,16 @@ class App:
 
         self._clear_log()
         self.is_working = True
-
-        self.update_button.configure(
-            state="disabled",
-            text="PROCESSING...",
-            cursor="arrow",
-        )
+        self._set_update_button_state(False, "Updating...")
 
         total_steps = 9 if self.repair_matchmaking.get() else 5
         self.progress.configure(value=0, maximum=total_steps)
         self.progress_text.configure(text=f"0 / {total_steps}")
 
         self._set_notice(
-            "Updating VPK and matchmaking configuration..."
+            "Updating VPK and matchmaking..."
             if self.repair_matchmaking.get()
-            else "Rebuilding archive... Please leave the application open.",
+            else "Updating VPK... Please wait.",
             "working",
         )
 
@@ -748,9 +954,7 @@ class App:
             self.events.put(("done", (result, repair_matchmaking)))
 
         except Exception as exc:
-            self.events.put(
-                ("error", (exc, traceback.format_exc()))
-            )
+            self.events.put(("error", (exc, traceback.format_exc())))
 
     def _handle_log(self, message: str) -> None:
         progress = re.match(r"^\[(\d+)/(\d+)\]", message)
@@ -781,32 +985,28 @@ class App:
         self.progress.configure(value=total_steps, maximum=total_steps)
         self.progress_text.configure(text=f"{total_steps} / {total_steps}")
 
-        self.update_button.configure(
-            state="normal",
-            text="UPDATE AGAIN",
-            cursor="hand2",
-        )
+        self._set_update_button_state(True, "Update Again")
 
         self._set_notice(
-            f"Completed · {result.files_written} files processed.",
+            f"Done · {result.files_written} files updated.",
             "ready",
         )
 
         details = (
-            f"Successfully updated {result.output_path.name}.\n\n"
+            f"Updated {result.output_path.name}.\n\n"
             f"Patched entries: {result.merge.patched}\n"
             f"Added entries: {result.merge.added}\n"
-            f"Total written: {result.files_written}"
+            f"Files written: {result.files_written}"
         )
 
         if result.backup_path:
-            details += f"\n\nBackup Location: {result.backup_path.name}"
+            details += f"\n\nBackup: {result.backup_path.name}"
 
         if result.install_path:
-            details += f"\n\nInstalled Path:\n{result.install_path}"
+            details += f"\n\nInstalled to:\n{result.install_path}"
 
         if matchmaking_fixed:
-            details += "\n\nMatchmaking configuration repaired."
+            details += "\n\nMatchmaking repaired."
 
         messagebox.showinfo(
             "Update Complete",
@@ -821,25 +1021,11 @@ class App:
     ) -> None:
         self.is_working = False
 
-        self._append_log(
-            "ERROR: " + str(exc),
-            "error",
-        )
-        self._append_log(
-            trace,
-            "error",
-        )
+        self._append_log("ERROR: " + str(exc), "error")
+        self._append_log(trace, "error")
 
-        self.update_button.configure(
-            state="normal",
-            text="RETRY PROCESS",
-            cursor="hand2",
-        )
-
-        self._set_notice(
-            "Update failed. Check activity console output.",
-            "error",
-        )
+        self._set_update_button_state(True, "Retry")
+        self._set_notice("Update failed. Check the log.", "error")
 
         messagebox.showerror(
             "Update Failed",
@@ -865,16 +1051,352 @@ class App:
         except queue.Empty:
             pass
 
-        self.root.after(
-            100,
-            self._drain_events,
+        self.root.after(100, self._drain_events)
+
+
+def _confirm_close_dota(parent: tk.Tk) -> bool:
+    return messagebox.askyesno(
+        "Dota 2 Running",
+        "Dota 2 must be closed before changing matchmaking files.\n\nClose Dota 2 now?",
+        icon="warning",
+        parent=parent,
+    )
+
+
+class FixMatchmakingApp:
+    """Compact desktop utility for checking, fixing, and restoring Dota 2 matchmaking files."""
+
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.dota_dir = tk.StringVar()
+        self.ui_font, self.mono_font = _pick_app_fonts(root)
+
+        root.title("Fix Matchmaking — Dota 2")
+        root.geometry("520x350")
+        root.minsize(520, 350)
+        root.maxsize(520, 350)
+        root.resizable(False, False)
+        root.configure(bg=BG)
+
+        self._build()
+        self.dota_dir.trace_add("write", lambda *_: self._refresh_state())
+        self._detect_dota()
+        self._refresh_state()
+
+    def _build(self) -> None:
+        container = tk.Frame(self.root, bg=BG, padx=14, pady=12)
+        container.pack(fill="both", expand=True)
+
+        header = tk.Frame(container, bg=BG)
+        header.pack(fill="x", pady=(0, 10))
+
+        title_area = tk.Frame(header, bg=BG)
+        title_area.pack(side="left")
+
+        tk.Label(
+            title_area,
+            text="Fix Matchmaking",
+            bg=BG,
+            fg=TEXT,
+            font=(self.ui_font, 13, "bold"),
+        ).pack(anchor="w")
+
+        tk.Label(
+            title_area,
+            text="Mount mod paths and update Dota 2 signatures safely.",
+            bg=BG,
+            fg=TEXT_MUTED,
+            font=(self.ui_font, 8),
+        ).pack(anchor="w")
+
+        tk.Label(
+            header,
+            text="LOCAL",
+            bg=SUCCESS_BG,
+            fg=SUCCESS,
+            padx=7,
+            pady=2,
+            font=(self.ui_font, 7, "bold"),
+        ).pack(side="right", anchor="n", pady=(2, 0))
+
+        card = tk.Frame(
+            container,
+            bg=SURFACE_CARD,
+            padx=12,
+            pady=10,
+            highlightbackground=BORDER,
+            highlightthickness=1,
         )
+        card.pack(fill="x")
+
+        tk.Label(
+            card,
+            text="Dota 2 Folder",
+            bg=SURFACE_CARD,
+            fg=TEXT_MUTED,
+            font=(self.ui_font, 8, "bold"),
+        ).pack(anchor="w", pady=(0, 3))
+
+        row = tk.Frame(card, bg=SURFACE_CARD)
+        row.pack(fill="x")
+
+        field_shell = tk.Frame(
+            row,
+            bg=FIELD_BG,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        field_shell.pack(side="left", fill="x", expand=True)
+
+        entry = tk.Entry(
+            field_shell,
+            textvariable=self.dota_dir,
+            bg=FIELD_BG,
+            fg=TEXT,
+            insertbackground=TEXT,
+            selectbackground=BLUE,
+            selectforeground=TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            font=(self.mono_font, 8),
+        )
+        entry.pack(fill="x", padx=8, pady=6)
+        entry.bind("<FocusIn>", lambda _e: field_shell.configure(highlightbackground=BORDER_FOCUS))
+        entry.bind("<FocusOut>", lambda _e: field_shell.configure(highlightbackground=BORDER))
+
+        _create_button(
+            row,
+            ui_font=self.ui_font,
+            text="Detect",
+            command=self._detect_dota,
+            bg=SECONDARY_BG,
+            hover_bg=SECONDARY_HOVER,
+            padx=10,
+            pady=5,
+            font_size=8,
+        ).pack(side="left", padx=(6, 0))
+
+        _create_button(
+            row,
+            ui_font=self.ui_font,
+            text="Browse",
+            command=self._browse_dota,
+            bg=BLUE,
+            hover_bg=BLUE_HOVER,
+            padx=12,
+            pady=5,
+            font_size=8,
+        ).pack(side="left", padx=(6, 0))
+
+        status_card = tk.Frame(
+            container,
+            bg=SURFACE_CARD,
+            padx=12,
+            pady=10,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        status_card.pack(fill="both", expand=True, pady=(10, 0))
+
+        tk.Label(
+            status_card,
+            text="Status",
+            bg=SURFACE_CARD,
+            fg=TEXT,
+            font=(self.ui_font, 9, "bold"),
+        ).pack(anchor="w")
+
+        self.notice = tk.Frame(status_card, bg=WARNING_BG, padx=10, pady=8)
+        self.notice.pack(fill="x", pady=(7, 8))
+
+        self.notice_icon = tk.Label(
+            self.notice,
+            text="!",
+            bg=WARNING_BG,
+            fg=WARNING,
+            font=(self.ui_font, 9, "bold"),
+        )
+        self.notice_icon.pack(side="left", padx=(0, 6))
+
+        self.status = tk.Label(
+            self.notice,
+            text="Checking Dota 2 folder...",
+            bg=WARNING_BG,
+            fg=WARNING,
+            anchor="w",
+            justify="left",
+            wraplength=420,
+            font=(self.ui_font, 8, "bold"),
+        )
+        self.status.pack(side="left", fill="x", expand=True)
+
+        self.detail_label = tk.Label(
+            status_card,
+            text="",
+            bg=SURFACE_CARD,
+            fg=TEXT_MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=460,
+            font=(self.mono_font, 8),
+        )
+        self.detail_label.pack(fill="x", pady=(0, 8))
+
+        actions = tk.Frame(status_card, bg=SURFACE_CARD)
+        actions.pack(fill="x", side="bottom")
+        actions.columnconfigure(0, weight=1)
+        actions.columnconfigure(1, weight=1)
+
+        self._can_act = False
+
+        self.fix_button = _create_button(
+            actions,
+            ui_font=self.ui_font,
+            text="Fix Matchmaking",
+            command=self._run_fix,
+            bg=ACCENT,
+            hover_bg=ACCENT_HOVER,
+            fg="#FFFFFF",
+            padx=12,
+            pady=8,
+            font_size=9,
+            hover_guard=lambda: self._can_act,
+        )
+        self.fix_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.restore_button = _create_button(
+            actions,
+            ui_font=self.ui_font,
+            text="Restore Vanilla",
+            command=self._run_restore,
+            bg=SECONDARY_BG,
+            hover_bg=SECONDARY_HOVER,
+            fg=TEXT,
+            padx=12,
+            pady=8,
+            font_size=9,
+            hover_guard=lambda: self._can_act,
+        )
+        self.restore_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+    def _detect_dota(self) -> None:
+        detected = find_dota2_dir()
+        if detected:
+            self.dota_dir.set(str(detected))
+
+    def _browse_dota(self) -> None:
+        current = Path(self.dota_dir.get().strip()) if self.dota_dir.get().strip() else None
+        initial = str(current) if current and current.is_dir() else str(Path.home())
+        selected = filedialog.askdirectory(title="Select Dota 2 Folder", initialdir=initial, parent=self.root)
+        if not selected:
+            return
+        if not is_dota_directory(selected):
+            messagebox.showerror(
+                "Invalid Folder",
+                "The selected folder does not contain game/dota/pak01_dir.vpk.",
+                parent=self.root,
+            )
+            return
+        self.dota_dir.set(selected)
+
+    def _set_buttons_enabled(self, enabled: bool) -> None:
+        self._can_act = enabled
+        if enabled:
+            self.fix_button.configure(state="normal", bg=ACCENT, fg="#FFFFFF", cursor="hand2")
+            self.restore_button.configure(state="normal", bg=SECONDARY_BG, fg=TEXT, cursor="hand2")
+        else:
+            self.fix_button.configure(state="disabled", bg=ACCENT_DISABLED, fg=TEXT_DISABLED, cursor="arrow")
+            self.restore_button.configure(state="disabled", bg=FIELD_BG, fg=TEXT_DISABLED, cursor="arrow")
+
+    def _refresh_state(self) -> None:
+        raw = self.dota_dir.get().strip()
+        if not is_dota_directory(raw):
+            self._set_buttons_enabled(False)
+            _apply_notice_style(
+                self.notice,
+                self.notice_icon,
+                self.status,
+                "Select a valid Dota 2 folder.",
+                "warning",
+            )
+            self.detail_label.configure(text="")
+            return
+
+        status = inspect_matchmaking_state(raw)
+        self._set_buttons_enabled(True)
+        kind = "ready" if status.healthy_for_matchmaking else "warning"
+        _apply_notice_style(self.notice, self.notice_icon, self.status, status.summary, kind)
+        sig_note = "dota.signatures found" if status.signatures_exists else "no dota.signatures on build"
+        self.detail_label.configure(text=f"Mod folder: {status.mod_folder} · {sig_note}")
+
+    def _run_fix(self) -> None:
+        dota = Path(self.dota_dir.get().strip())
+        if not is_dota_directory(dota):
+            self._refresh_state()
+            return
+        force_close = False
+        if is_dota_running():
+            if not _confirm_close_dota(self.root):
+                return
+            force_close = True
+
+        try:
+            folder = detect_mod_folder(dota)
+            result = fix_matchmaking(dota, mod_folder=folder, force_close_dota=force_close)
+            self._refresh_state()
+            messagebox.showinfo(
+                "Matchmaking Fixed",
+                f"Mounted: {result.mod_folder}\n"
+                f"SHA1: {result.branch_hashes.sha1}\n"
+                f"CRC: {result.branch_hashes.crc32}",
+                parent=self.root,
+            )
+        except Exception as exc:
+            self._refresh_state()
+            messagebox.showerror("Fix Failed", str(exc), parent=self.root)
+
+    def _run_restore(self) -> None:
+        dota = Path(self.dota_dir.get().strip())
+        if not is_dota_directory(dota):
+            self._refresh_state()
+            return
+        force_close = False
+        if is_dota_running():
+            if not _confirm_close_dota(self.root):
+                return
+            force_close = True
+
+        try:
+            result = restore_vanilla_matchmaking(dota, force_close_dota=force_close)
+            self._refresh_state()
+            messagebox.showinfo(
+                "Vanilla Restored",
+                f"Restored clean Valve matchmaking config.\n"
+                f"SHA1: {result.branch_hashes.sha1}\n"
+                f"CRC: {result.branch_hashes.crc32}",
+                parent=self.root,
+            )
+        except Exception as exc:
+            self._refresh_state()
+            messagebox.showerror("Restore Failed", str(exc), parent=self.root)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--fix-matchmaking", action="store_true")
+    args, _ = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
+
     root = tk.Tk()
-    App(root)
+    if args.fix_matchmaking:
+        FixMatchmakingApp(root)
+    else:
+        App(root)
     root.mainloop()
+
+
+def main_fix_matchmaking() -> None:
+    main(["--fix-matchmaking"])
 
 
 if __name__ == "__main__":

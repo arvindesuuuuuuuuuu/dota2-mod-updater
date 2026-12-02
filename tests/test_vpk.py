@@ -55,6 +55,36 @@ class VPKTests(unittest.TestCase):
             with self.assertRaisesRegex(VPKError, "matching directory archive was not found"):
                 resolve_vpk_directory_path(data_part)
 
+    def test_extract_all_skips_decoy_and_spoofed_crc_when_relaxed(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            archive_path = root / "obfuscated.vpk"
+            build_vpk(
+                [
+                    ('"', b"trap"),
+                    ('scripts/items/items_game.txt"', b"decoy"),
+                    ("scripts/items/items_game.txt", b'"items_game"\n{\n}\n'),
+                ],
+                archive_path,
+            )
+            # Corrupt CRC32 of items_game.txt metadata inside directory tree
+            raw = bytearray(archive_path.read_bytes())
+            idx = raw.index(b"items_game\x00") + len(b"items_game\x00")
+            raw[idx] ^= 0xFF
+            archive_path.write_bytes(bytes(raw))
+
+            archive = VPKArchive(archive_path)
+            with self.assertRaisesRegex(VPKError, "CRC mismatch"):
+                archive.extract_all(root / "strict")
+
+            destination = root / "relaxed"
+            count = archive.extract_all(destination, verify_crc=False, skip_decoy_entries=True)
+            self.assertEqual(count, 1)
+            self.assertEqual(
+                (destination / "scripts" / "items" / "items_game.txt").read_bytes(),
+                b'"items_game"\n{\n}\n',
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

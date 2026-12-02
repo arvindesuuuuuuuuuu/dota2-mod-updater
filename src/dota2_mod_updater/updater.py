@@ -8,7 +8,7 @@ from typing import Callable
 
 from .keyvalues import MergeStats, merge_items_game
 from .paths import ORIGINAL_VPK_REL, is_dota_directory
-from .vpk import VPKArchive, build_vpk_from_directory, resolve_vpk_directory_path
+from .vpk import VPKArchive, VPKError, build_vpk_from_directory, resolve_vpk_directory_path
 
 
 ITEMS_GAME = "scripts/items/items_game.txt"
@@ -60,7 +60,19 @@ def update_mod_vpk(
 
         _log(log, "[1/5] Extracting modded VPK...")
         mod_archive = VPKArchive(mod_vpk)
-        count = mod_archive.extract_all(extracted)
+        has_decoys = any('"' in member for member in mod_archive.entries)
+        try:
+            count = mod_archive.extract_all(extracted, skip_decoy_entries=has_decoys)
+        except VPKError as exc:
+            if "CRC mismatch" not in str(exc) and '"' not in str(exc):
+                raise
+            shutil.rmtree(extracted, ignore_errors=True)
+            _log(log, "  Obfuscated VPK checksums/decoy entries detected; retrying compatibility extraction...")
+            count = mod_archive.extract_all(
+                extracted,
+                verify_crc=False,
+                skip_decoy_entries=True,
+            )
         _log(log, f"  Extracted {count} files")
         mod_items_path = extracted.joinpath(*ITEMS_GAME.split("/"))
         if not mod_items_path.is_file():
